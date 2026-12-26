@@ -1,0 +1,382 @@
+/// Primary Ignition — Shot 07: Convergence & Primary Ignition (`Shot07PrimaryIgnition`).
+/// Frame range derived strictly from `pi_shot_span(PiShotId.Shot07PrimaryIgnition)` (`f2136..f2400`).
+/// Scale & Distance Rule: Oblique angle right outside the dish rim. The colossal battle station
+/// dominates the left frame; all 8 razor-sharp emerald tributary beams erupt from the rim towers,
+/// snap into a blazing white-hot focal prism knot, and blast OFF-SCREEN right into deep space.
+/// Planet is off-screen (pure monumental scale). WCAG 2.3.1 flash-safe (single ignition onset).
+namespace bloodshot.pi_shot_07
+
+priv const HERO_OFFSET: u64 = 48u64 // f2184: full 8-beam convergence + composite lance blasting off-screen
+
+priv fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    let acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn fmt_frame4(f: u64) -> str {
+    let d3 = (f / 1000u64) % 10u64
+    let d2 = (f / 100u64) % 10u64
+    let d1 = (f / 10u64) % 10u64
+    let d0 = f % 10u64
+    "${d3}${d2}${d1}${d0}"
+}
+
+/// Projects a 3D world point to pixel coordinates `(sx, sy, depth)` given camera basis.
+priv fn project_pt(pt: bloodshot.V3, eye: bloodshot.V3, right: bloodshot.V3, up: bloodshot.V3, fwd: bloodshot.V3, w: f32, h: f32, fov_y_deg: f32) -> (f32, f32, f32) {
+    let d = bloodshot.pi_sub(pt, eye)
+    let z = bloodshot.pi_dot(d, fwd)
+    if z <= 0.001 { return (-1.0e5, -1.0e5, z) }
+    let tan_half = std.f32.tan(fov_y_deg * bloodshot.PI_PI / 360.0)
+    let aspect = w / h
+    let nx = bloodshot.pi_dot(d, right) / (z * tan_half * aspect)
+    let ny = bloodshot.pi_dot(d, up) / (z * tan_half)
+    let sx = (nx + 1.0) * 0.5 * w
+    let sy = (1.0 - ny) * 0.5 * h
+    (sx, sy, z)
+}
+
+/// Smooth-edge volumetric beam segment (zero hard cylindrical cutoff wall against black space!).
+priv fn smooth_beam_seg(
+    ro: bloodshot.V3,
+    rd: bloodshot.V3,
+    a: bloodshot.V3,
+    b: bloodshot.V3,
+    core_radius: f32,
+    intensity: f32,
+    t_s: f32,
+    t_max_occlude: f32,
+) -> bloodshot.V3 {
+    if intensity <= 0.0001 { return bloodshot.v3(0.0, 0.0, 0.0) }
+    let (d, s, t_ray) = bloodshot.pi_ray_segment_dist(ro, rd, a, b)
+    if t_ray > t_max_occlude { return bloodshot.v3(0.0, 0.0, 0.0) }
+
+    let r = d / bloodshot.pi_max(core_radius, 0.0001)
+    if r > 6.5 { return bloodshot.v3(0.0, 0.0, 0.0) }
+    // Tight Gaussian-like corona melts invisibly into deep black space
+    let win = 1.0 - bloodshot.pi_smoothstep(2.4, 6.5, r)
+
+    let ripple = 0.93 + 0.07 * std.f32.sin(s * 34.0 - t_s * 38.0)
+                      + 0.04 * std.f32.sin(s * 73.0 - t_s * 61.0)
+    let core = std.f32.exp(-r * r * 7.2)
+    let inner = std.f32.exp(-r * r * 1.95)
+    let corona = std.f32.exp(-r * r * 0.42) * 0.075 * win
+
+    let col = bloodshot.pi_add(
+        bloodshot.pi_add(
+            bloodshot.pi_scale(bloodshot.pi_col_beam_core(), core * 1.55),
+            bloodshot.pi_scale(bloodshot.pi_col_beam_emerald(), inner * 0.92)
+        ),
+        bloodshot.pi_scale(bloodshot.pi_col_beam_halo(), corona)
+    )
+    bloodshot.pi_scale(col, intensity * ripple)
+}
+
+/// Evaluates horizontal camera recoil + live oblique glide (never eases to a dead stop!).
+/// Elevated oblique angle keeps `pi_sun_dir()` cleanly above the top edge (`sun_ndc_y > 2.0`) all shot!
+priv fn shot_07_camera(local_t: f32, dur_s: f32, dish_u: bloodshot.V3, dish_v: bloodshot.V3, dish_axis: bloodshot.V3) -> (bloodshot.V3, bloodshot.V3, f32) {
+    let u = bloodshot.pi_clamp01(local_t / bloodshot.pi_max(dur_s, 0.001))
+
+    // Damped one-shot recoil kick right as the composite lance erupts (~0.24s after f2136)
+    let dt_fire = local_t - 0.24
+    let recoil: f32 = if dt_fire > 0.0 {
+        std.f32.exp(-dt_fire * 4.5) * std.f32.sin(dt_fire * 18.0) * 0.022
+    } else {
+        0.0
+    }
+    let shake_env: f32 = if dt_fire > 0.0 {
+        std.f32.exp(-dt_fire * 2.1) * 0.0085
+    } else {
+        0.0
+    }
+    let shake_u = (std.f32.sin(local_t * 37.3) + 0.5 * std.f32.sin(local_t * 61.7)) * shake_env
+    let shake_v = (std.f32.cos(local_t * 43.1) + 0.5 * std.f32.cos(local_t * 71.9)) * shake_env
+
+    // Live linear oblique creep right outside the dish rim (continuous momentum in AND out!)
+    let cam_ax = 1.44 + u * 0.24 - recoil * 1.4
+    let cam_u = -1.42 - u * 0.24 + recoil * 0.55 + shake_u
+    let cam_v = 0.92 + u * 0.14 + shake_v
+
+    let eye = bloodshot.pi_add(
+        bloodshot.pi_scale(dish_axis, cam_ax),
+        bloodshot.pi_add(bloodshot.pi_scale(dish_u, cam_u), bloodshot.pi_scale(dish_v, cam_v))
+    )
+
+    // Aim across the focal prism knot so the station dish anchors the left third
+    // and the composite lance slashes boldly L->R off the right edge of the 2.39:1 frame.
+    let tgt_ax = 1.50 + u * 0.22
+    let tgt_u = 0.04 + shake_u * 0.5
+    let tgt_v = 0.02 + u * 0.04 + shake_v * 0.5
+    let target = bloodshot.pi_add(
+        bloodshot.pi_scale(dish_axis, tgt_ax),
+        bloodshot.pi_add(bloodshot.pi_scale(dish_u, tgt_u), bloodshot.pi_scale(dish_v, tgt_v))
+    )
+    (eye, target, 40.0)
+}
+
+/// Evaluates tributary convergence and composite lance envelope synchronized to `PI_IGNITION_FRAME`.
+/// Single smooth onset peak only (WCAG 2.3.1 safe: <= 1 flash event across the entire 11s shot).
+priv fn shot_07_beam_state(local_t: f32) -> (f32, f32, f32, f32) {
+    let trib_len = bloodshot.pi_clamp01(0.18 + local_t / 0.22)
+    let trib_charge = bloodshot.pi_clamp01(0.72 + local_t / 0.20) * (1.0 + 0.05 * std.f32.sin(local_t * 17.0))
+
+    // Single smooth onset energy peak right as the composite lance snaps out (WCAG 2.3.1 safe)
+    let onset_surge = 0.35 * std.f32.exp(-((local_t - 0.34) * (local_t - 0.34)) / 0.045)
+
+    // Main composite lance erupts at ~0.24s (f2142) and drives steadily OFF-SCREEN right
+    let main_ramp = bloodshot.pi_smoothstep(0.20, 0.38, local_t)
+    let main_power = main_ramp * (1.08 + onset_surge + 0.04 * std.f32.sin(local_t * 11.5))
+
+    let emitter_charge = bloodshot.pi_clamp01(0.86 + 0.14 * main_ramp)
+    (trib_len, trib_charge, main_power, emitter_charge)
+}
+
+priv fn render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { bloodshot.Error } {
+    let t0 = std.sys.Clock.now()
+    let (f_start, f_end) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot07PrimaryIgnition)
+    let dur_s = (f_end - f_start).to_f32() / bloodshot.PI_FPS.to_f32()
+    let local_f: f32 = if global_frame >= f_start { (global_frame - f_start).to_f32() } else { 0.0 }
+    let local_t = local_f / bloodshot.PI_FPS.to_f32()
+    let t_s = bloodshot.pi_frame_to_s(global_frame).to_f32()
+
+    let station_c = bloodshot.v3(0.0, 0.0, 0.0)
+    let station_r: f32 = bloodshot.PI_STATION_RADIUS
+    let dish_axis = bloodshot.pi_dish_axis()
+    let (dish_u, dish_v, _dn) = bloodshot.pi_dish_frame(dish_axis)
+    let focus = bloodshot.pi_dish_focus_point(station_c, station_r, dish_axis)
+
+    let (eye, target, fov_y_deg) = shot_07_camera(local_t, dur_s, dish_u, dish_v, dish_axis)
+    let (right, up, fwd) = bloodshot.pi_camera_basis(eye, target, bloodshot.v3(0.0, 1.0, 0.0))
+
+    let (trib_len, trib_charge, main_power, emitter_charge) = shot_07_beam_state(local_t)
+    let beam_far = bloodshot.pi_add(focus, bloodshot.pi_scale(dish_axis, 120.0))
+
+    let bounce_dir = dish_axis
+    let bounce_col = bloodshot.pi_scale(bloodshot.pi_col_beam_emerald(), 0.012 * emitter_charge)
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    // Exact screen-space anchor for razor-straight horizontal Panavision anamorphic flare
+    let (foc_sx, foc_sy, foc_sz) = project_pt(focus, eye, right, up, fwd, wf, hf, fov_y_deg)
+    let trib_r = station_r * 0.0085
+    let main_r = station_r * 0.022 * (0.94 + 0.06 * std.f32.sin(t_s * 43.0))
+    let knot_ramp = bloodshot.pi_smoothstep(0.68, 0.995, trib_len)
+
+    // Precompute the 8 emitter world tips once per frame (faster inner loop!)
+    let em_x: Vec<f32> = Vec.with_capacity(8u64)
+    let em_y: Vec<f32> = Vec.with_capacity(8u64)
+    let em_z: Vec<f32> = Vec.with_capacity(8u64)
+    let tip_x: Vec<f32> = Vec.with_capacity(8u64)
+    let tip_y: Vec<f32> = Vec.with_capacity(8u64)
+    let tip_z: Vec<f32> = Vec.with_capacity(8u64)
+    for i in 0..8 {
+        let em = bloodshot.pi_emitter_pos(station_c, station_r, dish_axis, i.to_i32())
+        let tp = bloodshot.pi_lerp3(em, focus, trib_len)
+        em_x.push(em.x)
+        em_y.push(em.y)
+        em_z.push(em.z)
+        tip_x.push(tp.x)
+        tip_y.push(tp.y)
+        tip_z.push(tp.z)
+    }
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        // Exact straight horizontal screen-space distance to focal knot
+        let dy_px = bloodshot.pi_abs(py - foc_sy) / (hf * 0.0085)
+        let anam_y: f32 = if foc_sz > 0.0 && dy_px < 4.5 {
+            std.f32.exp(-dy_px * dy_px * 1.45)
+        } else {
+            0.0
+        }
+        let dy_w = bloodshot.pi_abs(py - foc_sy) / (hf * 0.028)
+        let anam_yw: f32 = if foc_sz > 0.0 && dy_w < 4.0 {
+            std.f32.exp(-dy_w * dy_w * 1.8) * 0.16
+        } else {
+            0.0
+        }
+
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = bloodshot.pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+
+            let col = bloodshot.pi_starfield(rd)
+            let t_occ: f32 = 1.0e9
+
+            let (s_hit, s_t, s_col) = bloodshot.pi_trace_station_lit(
+                eye, rd, station_c, station_r, dish_axis, emitter_charge, bounce_dir, bounce_col
+            )
+            if s_hit {
+                col = s_col
+                t_occ = s_t
+            }
+            let t_lim = t_occ + 0.06
+
+            // 8 razor-sharp emerald tributary beams (smooth zero-edge corona)
+            for i in 0..8 {
+                let iu = i
+                let a = bloodshot.v3(em_x[iu], em_y[iu], em_z[iu])
+                let b = bloodshot.v3(tip_x[iu], tip_y[iu], tip_z[iu])
+                let seg = smooth_beam_seg(eye, rd, a, b, trib_r, trib_charge * 1.25, t_s + i.to_f32() * 0.17, t_lim)
+                col = bloodshot.pi_add(col, seg)
+            }
+
+            // Blazing white-hot focal prism knot
+            if knot_ramp > 0.001 {
+                let ao = bloodshot.pi_sub(focus, eye)
+                let tf = bloodshot.pi_dot(ao, rd)
+                if tf > 0.0 && tf < t_lim {
+                    let df = bloodshot.pi_len(bloodshot.pi_sub(bloodshot.pi_add(eye, bloodshot.pi_scale(rd, tf)), focus)) / bloodshot.pi_max(station_r * 0.026, 0.0001)
+                    if df < 7.0 {
+                        let win = 1.0 - bloodshot.pi_smoothstep(4.0, 7.0, df)
+                        let kw = std.f32.exp(-df * df * 2.8)
+                        let ke = std.f32.exp(-df * 1.25) * 0.42 * win
+                        let knot = bloodshot.pi_add(
+                            bloodshot.pi_scale(bloodshot.pi_col_beam_core(), kw * 2.2),
+                            bloodshot.pi_scale(bloodshot.pi_col_beam_emerald(), ke * 1.1)
+                        )
+                        col = bloodshot.pi_add(col, bloodshot.pi_scale(knot, trib_charge * knot_ramp * (0.85 + 0.45 * main_power)))
+                    }
+                }
+            }
+
+            // Collimated composite superlaser lance blasting OFF-SCREEN right (no hard tube border!)
+            if main_power > 0.001 {
+                let lance = smooth_beam_seg(eye, rd, focus, beam_far, main_r, main_power * 2.05, t_s, t_lim)
+                col = bloodshot.pi_add(col, lance)
+            }
+
+            // Razor-straight screen-space horizontal Panavision anamorphic streak from focal knot
+            if (anam_y > 0.0 || anam_yw > 0.0) && knot_ramp > 0.001 && foc_sz < t_lim {
+                let dx_px = bloodshot.pi_abs(px - foc_sx) / (wf * 0.28)
+                if dx_px < 4.5 {
+                    let ax_fall = std.f32.exp(-dx_px * 1.15)
+                    let flare_k = (0.45 + 0.65 * main_power) * trib_charge * knot_ramp
+                    let tint = bloodshot.v3(0.45, 2.35, 1.55)
+                    col = bloodshot.pi_add(col, bloodshot.pi_scale(tint, (anam_y + anam_yw) * ax_fall * flare_k))
+                }
+            }
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    let rgb = bloodshot.pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    bloodshot.pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run_shot()
+    }
+}
+
+priv fn run_shot() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let (f_start, f_end) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot07PrimaryIgnition)
+    let w: u32 = bloodshot.PI_WIDTH
+    let h: u32 = bloodshot.PI_HEIGHT
+    let single_frame: u64 = f_start + HERO_OFFSET
+    let start_f: u64 = f_start
+    let end_f: u64 = f_end
+    let step_f: u64 = 1u64
+    let out_path: str = ""
+    let out_dir: str = ""
+    let mode_range = false
+    let mode_hero = false
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--frame" && i + 1u64 < args.len() {
+            single_frame = parse_u64_or(args[i + 1u64], single_frame)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            start_f = parse_u64_or(args[i + 1u64], start_f)
+            mode_range = true
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            end_f = parse_u64_or(args[i + 1u64], end_f)
+            mode_range = true
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = parse_u64_or(args[i + 1u64], w.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = parse_u64_or(args[i + 1u64], h.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            mode_range = true
+            i = i + 2u64
+        } else if a == "--hero" {
+            mode_hero = true
+            single_frame = f_start + HERO_OFFSET
+            w = bloodshot.PI_WIDTH
+            h = bloodshot.PI_HEIGHT
+            i = i + 1u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_range {
+            if out_dir == "" { out_dir = "target/frames/shot_07" }
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let name = fmt_frame4(f)
+                let p = "${out_dir}/frame_${name}.png"
+                let dt = render_frame(f, w, h, p)?
+                std.sys.Stdio.write_out("shot_07: f${f} -> ${p} (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            if out_path == "" {
+                if mode_hero {
+                    std.sys.Fs.make_dir_all("target/stills")?
+                    out_path = "target/stills/shot_07_hero.png"
+                } else {
+                    std.sys.Fs.make_dir_all("target/stills")?
+                    let name = fmt_frame4(single_frame)
+                    out_path = "target/stills/shot_07_f${name}.png"
+                }
+            }
+            let dt = render_frame(single_frame, w, h, out_path)?
+            std.sys.Stdio.write_out("shot_07: f${single_frame} -> ${out_path} (${w}x${h}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        bloodshot.Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_07 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_07 io error")
+            1u8
+        }
+    }
+}

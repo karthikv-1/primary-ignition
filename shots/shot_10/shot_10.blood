@@ -1,0 +1,434 @@
+/// Primary Ignition — Shot 10: Silent Debris Graveyard (`Shot10AftermathDrift`).
+/// Frame range derived strictly from `pi_shot_span(PiShotId.Shot10AftermathDrift)` (`f3072..f3360`).
+/// Ultra-slow meditative backward drift through cooling jagged ember-crusted asteroid debris; far
+/// behind the drifting ash, the colossal dark battle station looms completely intact and indifferent
+/// (strict forced perspective: tiny ~12% height distant silhouette vs foreground angular slabs).
+/// ONLY shot allowed to fade cleanly to black over its final 48 frames (`f3312..f3359`) while drifting!
+namespace bloodshot.pi_shot_10
+
+priv const HERO_OFFSET: u64 = 96u64  // f3168: jagged cooling debris graveyard + tiny distant intact station
+priv const FADE_FRAMES: u64 = 48u64  // final 48 frames (f3312..f3359) fade cleanly to pure black
+priv const ROCK_COUNT: i32 = 34
+
+priv fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    let acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn fmt_frame4(f: u64) -> str {
+    let d3 = (f / 1000u64) % 10u64
+    let d2 = (f / 100u64) % 10u64
+    let d1 = (f / 10u64) % 10u64
+    let d0 = f % 10u64
+    "${d3}${d2}${d1}${d0}"
+}
+
+/// Ultra-slow meditative backward drift that never stops — even through the final 48-frame fade!
+priv fn shot_10_camera(local_t: f32, dur_s: f32) -> (bloodshot.V3, bloodshot.V3, f32) {
+    let u = bloodshot.pi_clamp01(local_t / bloodshot.pi_max(dur_s, 0.001))
+    let eye = bloodshot.v3(
+        0.16 - u * 0.34,
+        0.12 + u * 0.22,
+        4.60 + u * 2.80
+    )
+    let target = bloodshot.v3(
+        0.52 - u * 0.14,
+        0.06 + u * 0.04,
+        -18.0
+    )
+    (eye, target, 38.0)
+}
+
+priv fn jagged_rock_sdf(p: bloodshot.V3, ax: f32, ay: f32, az: f32, sx: f32, sy: f32, sz: f32) -> f32 {
+    let qx = bloodshot.pi_abs(p.x) - sx
+    let qy = bloodshot.pi_abs(p.y) - sy
+    let qz = bloodshot.pi_abs(p.z) - sz
+    let ox = bloodshot.pi_max(qx, 0.0)
+    let oy = bloodshot.pi_max(qy, 0.0)
+    let oz = bloodshot.pi_max(qz, 0.0)
+    let d_box = std.f32.sqrt(ox * ox + oy * oy + oz * oz) + bloodshot.pi_min(bloodshot.pi_max(qx, bloodshot.pi_max(qy, qz)), 0.0)
+
+    let cut1 = (p.x * ax + p.y * ay + p.z * az) - (sx + sy + sz) * 0.28
+    let cut2 = (p.x * (-az) + p.y * 0.62 + p.z * ax) - (sx + sz) * 0.36
+    let cut3 = (p.x * 0.55 - p.y * az - p.z * ay) - (sx + sy) * 0.38
+    bloodshot.pi_max(d_box, bloodshot.pi_max(cut1, bloodshot.pi_max(cut2, cut3)))
+}
+
+priv fn rot_vec(p: bloodshot.V3, ca: f32, sa: f32, cb: f32, sb: f32) -> bloodshot.V3 {
+    let x1 = p.x * ca - p.z * sa
+    let z1 = p.x * sa + p.z * ca
+    let y2 = p.y * cb - z1 * sb
+    let z2 = p.y * sb + z1 * cb
+    bloodshot.v3(x1, y2, z2)
+}
+
+/// Fast jagged angular basalt/ember-veined asteroid field (replaces all spherical pebbles!).
+priv fn trace_jagged_graveyard(
+    ro: bloodshot.V3,
+    rd: bloodshot.V3,
+    px_arr: [f32],
+    py_arr: [f32],
+    pz_arr: [f32],
+    rad_arr: [f32],
+    sx_arr: [f32],
+    sy_arr: [f32],
+    sz_arr: [f32],
+    ca_arr: [f32],
+    sa_arr: [f32],
+    cb_arr: [f32],
+    sb_arr: [f32],
+    count: i32,
+    t_s: f32,
+    cool_k: f32,
+) -> (bool, f32, bloodshot.V3) {
+    let best_t: f32 = 1.0e9
+    let best_col = bloodshot.v3(0.0, 0.0, 0.0)
+    let any_hit = false
+    let sun = bloodshot.pi_sun_dir()
+
+    for i in 0..count {
+        let iu = i.to_u64()
+        let pos = bloodshot.v3(px_arr[iu], py_arr[iu], pz_arr[iu])
+        let rad = rad_arr[iu]
+        let (bhit, bt0, bt1) = bloodshot.pi_ray_sphere(ro, rd, pos, rad)
+        if bhit && bt1 > 0.05 && bt0 < best_t {
+            let ca = ca_arr[iu]
+            let sa = sa_arr[iu]
+            let cb = cb_arr[iu]
+            let sb = sb_arr[iu]
+            let sx = sx_arr[iu]
+            let sy = sy_arr[iu]
+            let sz = sz_arr[iu]
+
+            let inv_r = 1.0 / bloodshot.pi_max(rad, 0.0001)
+            let ro_l = rot_vec(bloodshot.pi_scale(bloodshot.pi_sub(ro, pos), inv_r), ca, sa, cb, sb)
+            let rd_l = rot_vec(rd, ca, sa, cb, sb)
+
+            let si = bloodshot.PI_FX_SEED + 8801u32 + i.to_u32() * 271u32
+            let ax = (bloodshot.pi_hash_f32(si + 7u32) - 0.5) * 1.4
+            let ay = (bloodshot.pi_hash_f32(si + 8u32) - 0.5) * 1.4
+            let az = (bloodshot.pi_hash_f32(si + 9u32) - 0.5) * 1.4
+            let al = std.f32.sqrt(ax * ax + ay * ay + az * az + 0.01)
+            let axn = ax / al
+            let ayn = ay / al
+            let azn = az / al
+
+            let t = bloodshot.pi_max(0.0, bt0) * inv_r
+            let t_end = bt1 * inv_r
+            let hit = false
+            for _st in 0..14 {
+                if t > t_end { break }
+                let ql = bloodshot.pi_add(ro_l, bloodshot.pi_scale(rd_l, t))
+                let d = jagged_rock_sdf(ql, axn, ayn, azn, sx, sy, sz)
+                if d < 0.012 {
+                    hit = true
+                    break
+                }
+                t = t + bloodshot.pi_max(d * 0.92, 0.025)
+            }
+            if hit {
+                let t_world = t * rad
+                if t_world < best_t {
+                    let ql = bloodshot.pi_add(ro_l, bloodshot.pi_scale(rd_l, t))
+                    let eps: f32 = 0.016
+                    let gx = jagged_rock_sdf(bloodshot.pi_add(ql, bloodshot.v3(eps, 0.0, 0.0)), axn, ayn, azn, sx, sy, sz) - jagged_rock_sdf(bloodshot.pi_sub(ql, bloodshot.v3(eps, 0.0, 0.0)), axn, ayn, azn, sx, sy, sz)
+                    let gy = jagged_rock_sdf(bloodshot.pi_add(ql, bloodshot.v3(0.0, eps, 0.0)), axn, ayn, azn, sx, sy, sz) - jagged_rock_sdf(bloodshot.pi_sub(ql, bloodshot.v3(0.0, eps, 0.0)), axn, ayn, azn, sx, sy, sz)
+                    let gz = jagged_rock_sdf(bloodshot.pi_add(ql, bloodshot.v3(0.0, 0.0, eps)), axn, ayn, azn, sx, sy, sz) - jagged_rock_sdf(bloodshot.pi_sub(ql, bloodshot.v3(0.0, 0.0, eps)), axn, ayn, azn, sx, sy, sz)
+                    let nl = bloodshot.pi_unit(bloodshot.v3(gx, gy, gz))
+                    let y1 = nl.y * cb + nl.z * sb
+                    let z1 = -nl.y * sb + nl.z * cb
+                    let n = bloodshot.pi_unit(bloodshot.v3(nl.x * ca + z1 * sa, y1, -nl.x * sa + z1 * ca))
+
+                    let cr = bloodshot.pi_fbm3_ridge(
+                        bloodshot.pi_add(bloodshot.pi_scale(ql, 4.4), bloodshot.v3(i.to_f32() * 1.1, t_s * 0.008, 0.0)),
+                        3,
+                        si + 19u32
+                    )
+                    let ndl = bloodshot.pi_max(0.0, bloodshot.pi_dot(n, sun))
+                    let ndv = bloodshot.pi_max(0.001, bloodshot.pi_dot(n, bloodshot.pi_scale(rd, -1.0)))
+                    let basalt = bloodshot.pi_scale(bloodshot.v3(0.062, 0.058, 0.056), 0.42 + 0.85 * cr)
+                    let lit_sun = bloodshot.pi_mul(basalt, bloodshot.pi_scale(bloodshot.pi_sun_radiance(), ndl * 0.72))
+                    let fill = bloodshot.pi_mul(basalt, bloodshot.pi_scale(bloodshot.pi_space_fill(), 0.45 + 0.55 * ndv))
+
+                    // Hairline cooling deep-orange ember veins along fractured rock edges
+                    let crack = bloodshot.pi_smoothstep(0.72, 0.94, cr) * (0.38 + 0.62 * (1.0 - ndl))
+                    let ember_col = bloodshot.pi_lerp3(bloodshot.pi_col_magma_cool(), bloodshot.pi_col_magma_mid(), crack * 0.75)
+                    let ember = bloodshot.pi_scale(ember_col, crack * 1.10 * cool_k)
+
+                    best_t = t_world
+                    best_col = bloodshot.pi_add(bloodshot.pi_add(lit_sun, fill), ember)
+                    any_hit = true
+                }
+            }
+        }
+    }
+    (any_hit, best_t, best_col)
+}
+
+priv fn render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { bloodshot.Error } {
+    let t0 = std.sys.Clock.now()
+    let (f_start, f_end) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot10AftermathDrift)
+    let dur_s = (f_end - f_start).to_f32() / bloodshot.PI_FPS.to_f32()
+    let local_f: f32 = if global_frame >= f_start { (global_frame - f_start).to_f32() } else { 0.0 }
+    let local_t = local_f / bloodshot.PI_FPS.to_f32()
+    let t_s = bloodshot.pi_frame_to_s(global_frame).to_f32()
+    let u = bloodshot.pi_clamp01(local_t / bloodshot.pi_max(dur_s, 0.001))
+
+    let (eye, target, fov_y_deg) = shot_10_camera(local_t, dur_s)
+    let (right, up, fwd) = bloodshot.pi_camera_basis(eye, target, bloodshot.v3(0.0, 1.0, 0.0))
+
+    let graveyard_c = bloodshot.v3(-0.35, -0.18, -4.5)
+    let cool_k = bloodshot.pi_lerp(1.0, 0.48, u)
+
+    // Distant fading ghostly remnant of the planar shockwave ring
+    let ring_normal = bloodshot.pi_unit(bloodshot.v3(0.14, 0.96, 0.24))
+    let ring_r = 12.8 + local_t * 0.95
+    let ring_int = 0.20 * (1.0 - bloodshot.pi_smoothstep(0.0, 1.0, u) * 0.72)
+
+    // Far across the empty void behind the drifting ash: the colossal dark battle station
+    // looms completely intact, powered down, tiny in forced perspective (~12% frame height).
+    let station_c = bloodshot.v3(2.25, 0.36, -24.0)
+    let station_r: f32 = 1.15
+    let dish_axis = bloodshot.pi_unit(bloodshot.v3(-0.36, 0.26, 0.90))
+    let station_bound_r = station_r * 1.08
+
+    // Precompute 34 jagged cooling asteroid slabs (flanking foreground + scattered midground)
+    // leaving a clear haunting line of sight toward the distant intact battle station!
+    let px_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let py_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let pz_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let rad_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let sx_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let sy_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let sz_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let ca_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let sa_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let cb_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+    let sb_arr: Vec<f32> = Vec.with_capacity(ROCK_COUNT.to_u64())
+
+    for i in 0..ROCK_COUNT {
+        let si = bloodshot.PI_FX_SEED + 8801u32 + i.to_u32() * 271u32
+        let side = if (i % 2) == 0 { -1.0 } else { 1.0 }
+        let hx = bloodshot.pi_hash_f32(si + 1u32)
+        let hy = bloodshot.pi_hash_f32(si + 2u32)
+        let hz = bloodshot.pi_hash_f32(si + 3u32)
+        let hs = bloodshot.pi_hash_f32(si + 4u32)
+        let is_fg = i < 16
+        let bx = if is_fg {
+            side * (0.95 + hx * 2.95)
+        } else {
+            side * (0.65 + hx * 5.2) - 0.15
+        }
+        let by = if is_fg { (hy - 0.50) * 2.35 } else { (hy - 0.48) * 3.8 }
+        let bz = if is_fg { 1.6 - hz * 9.5 } else { -2.5 - hz * 11.0 }
+        let drift = local_t * (0.04 + 0.05 * hs)
+        let rad = if is_fg {
+            0.14 + 0.34 * std.f32.pow(hs, 1.7)
+        } else {
+            0.09 + 0.24 * std.f32.pow(hs, 1.8)
+        }
+        let spin_a = bloodshot.pi_hash_f32(si + 5u32) * bloodshot.PI_TAU + local_t * (0.05 + 0.11 * hs)
+        let spin_b = bloodshot.pi_hash_f32(si + 11u32) * bloodshot.PI_TAU + local_t * (0.04 + 0.09 * hs)
+
+        px_arr.push(bx + side * drift * 0.55)
+        py_arr.push(by + (hy - 0.5) * drift * 0.35)
+        pz_arr.push(bz + drift * 0.85)
+        rad_arr.push(rad)
+        sx_arr.push(0.42 + 0.34 * bloodshot.pi_hash_f32(si + 15u32))
+        sy_arr.push(0.20 + 0.34 * bloodshot.pi_hash_f32(si + 16u32))
+        sz_arr.push(0.36 + 0.38 * bloodshot.pi_hash_f32(si + 17u32))
+        ca_arr.push(std.f32.cos(spin_a))
+        sa_arr.push(std.f32.sin(spin_a))
+        cb_arr.push(std.f32.cos(spin_b))
+        sb_arr.push(std.f32.sin(spin_b))
+    }
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = bloodshot.pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+
+            let col = bloodshot.pi_starfield(rd)
+            let t_occ: f32 = 1.0e9
+
+            // Distant intact battle station strictly lit by shared pi_sun_dir() (indifferent, dark)
+            let (sb_hit, _sb0, _sb1) = bloodshot.pi_ray_sphere(eye, rd, station_c, station_bound_r)
+            if sb_hit {
+                let (s_hit, s_t, s_col) = bloodshot.pi_trace_station(
+                    eye, rd, station_c, station_r, dish_axis, 0.0
+                )
+                if s_hit {
+                    col = s_col
+                    t_occ = s_t
+                }
+            }
+
+            // Ultra-faint cooling dust/ember wake drifting where the world once burned
+            let ao = bloodshot.pi_sub(graveyard_c, eye)
+            let ta = bloodshot.pi_dot(ao, rd)
+            if ta > 0.0 && ta < t_occ {
+                let dp = bloodshot.pi_len(bloodshot.pi_sub(bloodshot.pi_add(eye, bloodshot.pi_scale(rd, ta)), graveyard_c))
+                if dp < 5.5 {
+                    let haze = std.f32.exp(-dp * dp / 7.2) * 0.068 * cool_k
+                    col = bloodshot.pi_add(col, bloodshot.pi_scale(bloodshot.pi_col_magma_cool(), haze))
+                }
+            }
+
+            // Faint ghostly remnant of the planar shockwave ring
+            let sw = bloodshot.pi_eval_shockwave_ring(
+                eye, rd, graveyard_c, ring_normal, ring_r, 1.85, ring_int, t_s
+            )
+            col = bloodshot.pi_add(col, sw)
+
+            // Jagged angular cooling basalt/ember boulders drifting slowly past camera edges
+            let (fg_hit, fg_t, fg_col) = trace_jagged_graveyard(
+                eye, rd,
+                px_arr.view_of(), py_arr.view_of(), pz_arr.view_of(), rad_arr.view_of(),
+                sx_arr.view_of(), sy_arr.view_of(), sz_arr.view_of(),
+                ca_arr.view_of(), sa_arr.view_of(), cb_arr.view_of(), sb_arr.view_of(),
+                ROCK_COUNT, t_s, cool_k
+            )
+            if fg_hit && fg_t < t_occ {
+                col = fg_col
+            }
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    // Run full locked AgX + global_frame grain pipeline first
+    let rgb = bloodshot.pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+
+    // ONLY Shot 10 fades cleanly to exact pure black over its final 48 frames (f3312..f3359)
+    let fade_start = f_end - FADE_FRAMES
+    if global_frame >= fade_start {
+        let fu = (global_frame - fade_start).to_f32() / (FADE_FRAMES - 1u64).to_f32()
+        let fade = 1.0 - bloodshot.pi_smoothstep(0.0, 1.0, fu)
+        let n_bytes = wu * hu * 3u64
+        for b in 0..n_bytes {
+            rgb[b] = (rgb[b].to_f32() * fade + 0.5).to_u8()
+        }
+    }
+
+    bloodshot.pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run_shot()
+    }
+}
+
+priv fn run_shot() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let (f_start, f_end) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot10AftermathDrift)
+    let w: u32 = bloodshot.PI_WIDTH
+    let h: u32 = bloodshot.PI_HEIGHT
+    let single_frame: u64 = f_start + HERO_OFFSET
+    let start_f: u64 = f_start
+    let end_f: u64 = f_end
+    let step_f: u64 = 1u64
+    let out_path: str = ""
+    let out_dir: str = ""
+    let mode_range = false
+    let mode_hero = false
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--frame" && i + 1u64 < args.len() {
+            single_frame = parse_u64_or(args[i + 1u64], single_frame)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            start_f = parse_u64_or(args[i + 1u64], start_f)
+            mode_range = true
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            end_f = parse_u64_or(args[i + 1u64], end_f)
+            mode_range = true
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = parse_u64_or(args[i + 1u64], w.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = parse_u64_or(args[i + 1u64], h.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            mode_range = true
+            i = i + 2u64
+        } else if a == "--hero" {
+            mode_hero = true
+            single_frame = f_start + HERO_OFFSET
+            w = bloodshot.PI_WIDTH
+            h = bloodshot.PI_HEIGHT
+            i = i + 1u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_range {
+            if out_dir == "" { out_dir = "target/frames/shot_10" }
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let name = fmt_frame4(f)
+                let p = "${out_dir}/frame_${name}.png"
+                let dt = render_frame(f, w, h, p)?
+                std.sys.Stdio.write_out("shot_10: f${f} -> ${p} (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            if out_path == "" {
+                if mode_hero {
+                    std.sys.Fs.make_dir_all("target/stills")?
+                    out_path = "target/stills/shot_10_hero.png"
+                } else {
+                    std.sys.Fs.make_dir_all("target/stills")?
+                    let name = fmt_frame4(single_frame)
+                    out_path = "target/stills/shot_10_f${name}.png"
+                }
+            }
+            let dt = render_frame(single_frame, w, h, out_path)?
+            std.sys.Stdio.write_out("shot_10: f${single_frame} -> ${out_path} (${w}x${h}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        bloodshot.Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_10 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_10 io error")
+            1u8
+        }
+    }
+}
