@@ -1,0 +1,429 @@
+/// Primary Ignition — Moon-Sized Battle Station Module.
+/// Procedural multi-scale titanium armor plating/greebles, tiny warm-lit surface viewport grids,
+/// polar command towers, deep equatorial trench, and the iconic concave superlaser dish
+/// (radial structural ribs, 8 symmetric perimeter emitter towers, central focal well).
+namespace bloodshot
+
+// ---------------------------------------------------------------------------
+// 1. Station Scale & Canonical Geometry Constants (Unit radius = 1.0)
+// ---------------------------------------------------------------------------
+pub const PI_STATION_RADIUS: f32 = 1.0
+pub const PI_TRENCH_HALF_H: f32 = 0.032        // Equatorial trench vertical half-height
+pub const PI_TRENCH_DEPTH: f32 = 0.052         // Trench floor inset from outer hull
+pub const PI_DISH_ANG_COS: f32 = 0.888         // cos(~27.4 deg) dish aperture half-angle
+pub const PI_DISH_RIM_R: f32 = 0.455           // Approximate rim radius in station units
+pub const PI_DISH_INNER_DEPTH: f32 = 0.145     // Concave spherical bowl depth at center
+
+/// Unit direction pointing outward from station center through the center of the superlaser dish.
+/// Placed proudly in the northern hemisphere well above the equatorial trench.
+pub fn pi_dish_axis() -> V3 {
+    pi_unit(v3(0.42, 0.56, 0.71))
+}
+
+/// Returns `(u, v, axis)` orthonormal tangent frame aligned to the superlaser dish.
+pub fn pi_dish_frame(axis: V3) -> (V3, V3, V3) {
+    let ref_up = if pi_abs(axis.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+    let u = pi_unit(pi_cross(ref_up, axis))
+    let v = pi_cross(axis, u)
+    (u, v, axis)
+}
+
+/// Computes world-space position of perimeter emitter tower `i` (`0..8`) inside the dish.
+pub fn pi_emitter_pos(center: V3, radius: f32, axis: V3, i: i32) -> V3 {
+    let (u, v, n) = pi_dish_frame(axis)
+    let ang = i.to_f32() * (PI_TAU / 8.0) + (PI_PI / 8.0)
+    let radial = pi_add(pi_scale(u, std.f32.cos(ang)), pi_scale(v, std.f32.sin(ang)))
+    let rim_d = radius * 0.395
+    let bowl_z = radius * 0.870
+    pi_add(center, pi_add(pi_scale(n, bowl_z), pi_scale(radial, rim_d)))
+}
+
+/// Computes world-space focal convergence point slightly in front of the dish bowl.
+pub fn pi_dish_focus_point(center: V3, radius: f32, axis: V3) -> V3 {
+    pi_add(center, pi_scale(axis, radius * 1.48))
+}
+
+// ---------------------------------------------------------------------------
+// 2. Concave Dish Surface Distance Field Helper (in station-local unit space)
+// ---------------------------------------------------------------------------
+priv fn station_dish_sphere_center(axis: V3) -> V3 {
+    // Subtracting this large sphere from the unit sphere carves the iconic concave dish.
+    pi_scale(axis, 1.80)
+}
+
+priv const STATION_DISH_SPHERE_R: f32 = 0.918
+
+/// Signed distance (approximate, local unit space) to the battle station silhouette:
+/// outer hull sphere - concave superlaser dish sphere - deep equatorial trench channel.
+pub fn pi_station_local_sdf(p: V3, axis: V3) -> f32 {
+    let r = pi_len(p)
+    let d = r - PI_STATION_RADIUS
+
+    // Equatorial trench carved around |y| < PI_TRENCH_HALF_H
+    let ay = pi_abs(p.y)
+    let tr_edge = ay - PI_TRENCH_HALF_H
+    let tr_floor = (PI_STATION_RADIUS - PI_TRENCH_DEPTH) - r
+    if tr_edge < 0.0 {
+        let trench_d = pi_max(tr_edge, -tr_floor)
+        if trench_d < 0.0 {
+            d = pi_max(d, -tr_edge) // step down inside trench
+        }
+        d = pi_max(r - (PI_STATION_RADIUS - PI_TRENCH_DEPTH), d)
+    }
+
+    // Stepped upper/lower trench bevel lip
+    let lip = pi_abs(ay - PI_TRENCH_HALF_H)
+    if lip < 0.008 && r > PI_STATION_RADIUS - 0.02 {
+        d = d - 0.004 * (1.0 - lip / 0.008)
+    }
+
+    // Concave spherical superlaser dish subtraction (boolean difference)
+    let dc = station_dish_sphere_center(axis)
+    let d_cut = -(pi_len(pi_sub(p, dc)) - STATION_DISH_SPHERE_R)
+    // Smooth slight collar bevel right at the rim intersection
+    let rim_d = pi_max(d, d_cut)
+    d = rim_d
+
+    // North & south polar towers (subtle monumental silhouette spikes)
+    let rho = std.f32.sqrt(p.x * p.x + p.z * p.z)
+    if ay > 0.94 && rho < 0.075 {
+        let t_h = 0.048 * (1.0 - pi_smoothstep(0.02, 0.072, rho))
+        let polar_d = ay - (1.0 + t_h)
+        d = pi_min(d, polar_d)
+    }
+    d
+}
+
+// ---------------------------------------------------------------------------
+// 3. Multi-Scale Procedural Armor Plating, Greebles & Warm Viewport Shader
+// ---------------------------------------------------------------------------
+/// Evaluates procedural plate height, panel-tone variation, crevice AO, and emissive viewport light
+/// at local unit surface point `p` (with geometric normal `n` and dish axis `axis`).
+/// Returns `(plate_albedo_mul, bump_height, ao, emissive_rgb, is_dish, is_trench)`.
+priv fn station_surface_detail(p: V3, axis: V3) -> (f32, f32, f32, V3, bool, bool) {
+    let (du, dv, dn) = pi_dish_frame(axis)
+    let ax_dot = pi_dot(pi_unit(p), dn)
+    let dc = station_dish_sphere_center(axis)
+    let dish_dist = pi_abs(pi_len(pi_sub(p, dc)) - STATION_DISH_SPHERE_R)
+    let in_dish = ax_dot > (PI_DISH_ANG_COS - 0.02) && dish_dist < 0.045
+
+    let ay = pi_abs(p.y)
+    let in_trench = ay < (PI_TRENCH_HALF_H + 0.005) && !in_dish
+
+    // Spherical/polar coordinates for clean armor plate tiling (no ugly poles)
+    let lat = std.f32.asin(pi_clamp(p.y / pi_max(pi_len(p), 1.0e-4), -1.0, 1.0))
+    let lon = std.f32.atan2(p.z, p.x)
+
+    if in_dish {
+        let rel = pi_sub(p, pi_scale(dn, pi_dot(p, dn)))
+        let rx = pi_dot(rel, du)
+        let rz = pi_dot(rel, dv)
+        let rad = std.f32.sqrt(rx * rx + rz * rz)
+        let ang = std.f32.atan2(rz, rx)
+        let norm_r = pi_clamp01(rad / PI_DISH_RIM_R)
+
+        // Concentric stepped terrace rings inside the superlaser dish
+        let ring_f = norm_r * 14.0
+        let ring_i = std.f32.floor(ring_f).to_i32()
+        let ring_frac = ring_f - ring_i.to_f32()
+        let ring_seam = pi_smoothstep(0.0, 0.07, ring_frac) * pi_smoothstep(1.0, 0.93, ring_frac)
+
+        // 16 radial structural ribs + 8 heavier emitter spoke channels
+        let rib_f = (ang + PI_PI) / PI_TAU * 16.0
+        let rib_frac = rib_f - std.f32.floor(rib_f)
+        let rib_w = if pi_abs(rib_frac - 0.5) < 0.06 { 1.0 } else { 0.0 }
+        let spoke_f = (ang + PI_PI) / PI_TAU * 8.0
+        let spoke_frac = spoke_f - std.f32.floor(spoke_f)
+        let spoke_w = pi_smoothstep(0.09, 0.03, pi_abs(spoke_frac - 0.5))
+
+        // Fine dish greeble tiles
+        let tile_h = pi_hash2(ring_i, std.f32.floor(rib_f * 2.0).to_i32(), PI_STATION_SEED + 31u32)
+        let tone = 0.72 + 0.36 * tile_h - 0.14 * (1.0 - norm_r)
+        let bump = ring_seam * 0.4 + rib_w * 0.35 + spoke_w * 0.55 + tile_h * 0.15
+        let ao = (0.58 + 0.42 * norm_r) * (0.68 + 0.32 * ring_seam) * (1.0 - 0.25 * spoke_w)
+
+        // Central deep focal well + subtle inner rim warm indicator slits
+        let emis = v3(0.0, 0.0, 0.0)
+        if norm_r < 0.11 {
+            let well_dark = norm_r / 0.11
+            return (0.28 + 0.4 * well_dark, 0.0, 0.22 + 0.3 * well_dark, emis, true, false)
+        }
+        // Subtle perimeter collar lights around the dish lip
+        if norm_r > 0.94 && norm_r < 0.985 {
+            let lslot = pi_hash2(ring_i + 7, std.f32.floor(rib_f * 8.0).to_i32(), PI_STATION_SEED + 401u32)
+            if lslot > 0.88 {
+                emis = pi_scale(pi_col_viewport_warm(), 0.7)
+            }
+        }
+        return (tone, bump, ao, emis, true, false)
+    }
+
+    if in_trench {
+        // Dense industrial canyon ribs & recessed bays inside the equatorial trench
+        let tr_lon = lon * 140.0
+        let tr_i = std.f32.floor(tr_lon).to_i32()
+        let tr_f = tr_lon - tr_i.to_f32()
+        let tr_y = (p.y / PI_TRENCH_HALF_H) * 6.0
+        let ty_i = std.f32.floor(tr_y).to_i32()
+        let ty_f = tr_y - ty_i.to_f32()
+        let h_cell = pi_hash2(tr_i, ty_i, PI_STATION_SEED + 77u32)
+        let rib = pi_smoothstep(0.0, 0.12, tr_f) * pi_smoothstep(1.0, 0.88, tr_f)
+        let deck = pi_smoothstep(0.0, 0.14, ty_f) * pi_smoothstep(1.0, 0.86, ty_f)
+        let depth_ao = 0.28 + 0.42 * (pi_abs(p.y) / PI_TRENCH_HALF_H)
+        let tone = 0.48 + 0.42 * h_cell
+        let emis = v3(0.0, 0.0, 0.0)
+        // Dense warm hangar/reactor slit grids lining the equatorial trench
+        if h_cell > 0.79 && rib > 0.5 && deck > 0.45 {
+            let fine = pi_hash2((tr_lon * 4.0).to_i32(), (tr_y * 4.0).to_i32(), PI_STATION_SEED + 511u32)
+            if fine > 0.55 {
+                let is_cool = h_cell > 0.96
+                emis = if is_cool { pi_scale(pi_col_viewport_cool(), 0.7) }
+                       else { pi_scale(pi_col_viewport_warm(), 0.65 + 0.55 * fine) }
+            }
+        }
+        return (tone, rib * deck * (0.4 + 0.6 * h_cell), depth_ao * (0.55 + 0.45 * rib), emis, false, true)
+    }
+
+    // Outer moon-sized titanium armor hull: clean orthogonal plating scales (zero diagonal zipper seams!)
+    let lat_deg = lat * 57.29578
+    let lon_deg = lon * 57.29578
+
+    // Macro hemisphere armor bands (discrete integer division per latitude band)
+    let b_lat = std.f32.floor(lat_deg / 7.5).to_i32()
+    let band_y = pi_abs(b_lat.to_f32()) / 12.0
+    let lon_cells: f32 = if band_y > 0.72 { 12.0 } else if band_y > 0.45 { 24.0 } else { 36.0 }
+    let b_row_off = (b_lat & 1).to_f32() * 0.5
+    let b_lon_s = ((lon_deg + 180.0) / 360.0) * lon_cells + b_row_off
+    let b_lon = std.f32.floor(b_lon_s).to_i32()
+    let h_macro = pi_hash2(b_lon, b_lat, PI_STATION_SEED)
+    let f_lat = (lat_deg / 7.5) - b_lat.to_f32()
+    let f_lon = b_lon_s - b_lon.to_f32()
+    let seam_macro = pi_smoothstep(0.0, 0.025, f_lat) * pi_smoothstep(1.0, 0.975, f_lat)
+                   * pi_smoothstep(0.0, 0.025, f_lon) * pi_smoothstep(1.0, 0.975, f_lon)
+
+    // Medium orthogonal sub-plates (greeble patches)
+    let m_lat = std.f32.floor(lat_deg / 2.5).to_i32()
+    let m_cells = lon_cells * 3.0
+    let m_lon_s = ((lon_deg + 180.0) / 360.0) * m_cells + (m_lat & 1).to_f32() * 0.5
+    let m_lon = std.f32.floor(m_lon_s).to_i32()
+    let h_mid = pi_hash2(m_lon, m_lat, PI_STATION_SEED + 19u32)
+    let fm_lat = (lat_deg / 2.5) - m_lat.to_f32()
+    let fm_lon = m_lon_s - m_lon.to_f32()
+    let seam_mid = pi_smoothstep(0.0, 0.045, fm_lat) * pi_smoothstep(1.0, 0.955, fm_lat)
+                 * pi_smoothstep(0.0, 0.045, fm_lon) * pi_smoothstep(1.0, 0.955, fm_lon)
+
+    // Micro weathering & subtle industrial tone variation (restrained dark titanium panels!)
+    let micro = pi_fbm3(pi_scale(p, 26.0), 3, PI_STATION_SEED + 101u32)
+    let macro_tone = 0.62 + 0.58 * h_macro
+    let mid_tone = 0.80 + 0.34 * h_mid
+    let panel_mul = macro_tone * mid_tone * (0.88 + 0.24 * micro) * (0.72 + 0.28 * seam_macro)
+    let bump = (0.28 + 0.35 * h_macro) * seam_macro + (0.14 + 0.22 * h_mid) * seam_mid + 0.12 * micro
+    let ao = (0.68 + 0.32 * seam_macro) * (0.82 + 0.18 * seam_mid)
+
+    // Tiny warm-lit surface viewport grids clustered organically along populated bands
+    let emis = v3(0.0, 0.0, 0.0)
+    let band_pop = pi_smoothstep(0.28, 0.68, pi_fbm3(pi_scale(p, 8.5), 2, PI_STATION_SEED + 223u32))
+    let eq_bias = 0.35 + 0.65 * std.f32.exp(-lat * lat * 2.2)
+    let cluster = band_pop * eq_bias
+    if cluster > 0.28 && seam_macro > 0.45 && seam_mid > 0.40 {
+        let wx = std.f32.floor(lon_deg * 20.0).to_i32()
+        let wy = std.f32.floor(lat_deg * 28.0).to_i32()
+        let hw = pi_hash2(wx, wy, PI_STATION_SEED + 601u32)
+        if hw > (0.94 - 0.15 * cluster) {
+            let fwx = (lon_deg * 20.0) - wx.to_f32()
+            let fwy = (lat_deg * 28.0) - wy.to_f32()
+            if fwx > 0.22 && fwx < 0.78 && fwy > 0.30 && fwy < 0.70 {
+                let is_cool = hw > 0.990
+                let inten = 0.75 + 1.35 * ((hw - 0.79) / 0.21)
+                emis = if is_cool { pi_scale(pi_col_viewport_cool(), inten * 0.85) }
+                       else { pi_scale(pi_col_viewport_warm(), inten) }
+            }
+        }
+    }
+
+    (panel_mul, bump, ao, emis, false, false)
+}
+
+/// Evaluates analytic/raymarched intersection and physically-inspired solar PBR shading
+/// of the moon-sized battle station.
+/// `emitter_charge` (`0..1`) powers up the 8 dish perimeter emitter lenses + focal well.
+/// Returns `(hit, t_hit, linear_rgb)`.
+pub fn pi_trace_station(
+    ro: V3,
+    rd: V3,
+    center: V3,
+    radius: f32,
+    axis: V3,
+    emitter_charge: f32,
+) -> (bool, f32, V3) {
+    // Bounding sphere cull (with margin for polar towers)
+    let (bhit, bt0, bt1) = pi_ray_sphere(ro, rd, center, radius * 1.07)
+    if !bhit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let t_start = pi_max(0.0, bt0)
+    let t_end = bt1
+    let ro_l = pi_scale(pi_sub(ro, center), 1.0 / radius)
+
+    // Fast raymarch inside bounding sphere against station SDF (trench + dish + polar towers)
+    let t = t_start / radius
+    let t_max = t_end / radius
+    let hit = false
+    for _step in 0..72 {
+        if t > t_max { break }
+        let p = pi_add(ro_l, pi_scale(rd, t))
+        let d = pi_station_local_sdf(p, axis)
+        if d < 0.00045 {
+            hit = true
+            break
+        }
+        t = t + pi_max(d * 0.88, 0.0008)
+    }
+
+    if !hit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let p_l = pi_add(ro_l, pi_scale(rd, t))
+    // Tetrahedral gradient normal on the SDF
+    let eps: f32 = 0.0007
+    let k1 = v3(1.0, -1.0, -1.0)
+    let k2 = v3(-1.0, -1.0, 1.0)
+    let k3 = v3(-1.0, 1.0, -1.0)
+    let k4 = v3(1.0, 1.0, 1.0)
+    let g = pi_add(
+        pi_add(pi_scale(k1, pi_station_local_sdf(pi_add(p_l, pi_scale(k1, eps)), axis)),
+               pi_scale(k2, pi_station_local_sdf(pi_add(p_l, pi_scale(k2, eps)), axis))),
+        pi_add(pi_scale(k3, pi_station_local_sdf(pi_add(p_l, pi_scale(k3, eps)), axis)),
+               pi_scale(k4, pi_station_local_sdf(pi_add(p_l, pi_scale(k4, eps)), axis)))
+    )
+    let n_geom = pi_unit(g)
+
+    // Procedural hull plating / trench / dish detail + subtle bump perturbation
+    let (panel_mul, bump, ao, emis, in_dish, in_trench) = station_surface_detail(p_l, axis)
+    let beps: f32 = 0.0012
+    let (_, bx, _, _, _, _) = station_surface_detail(pi_add(p_l, v3(beps, 0.0, 0.0)), axis)
+    let (_, by, _, _, _, _) = station_surface_detail(pi_add(p_l, v3(0.0, beps, 0.0)), axis)
+    let (_, bz, _, _, _, _) = station_surface_detail(pi_add(p_l, v3(0.0, 0.0, beps)), axis)
+    let bump_g = v3((bx - bump) / beps, (by - bump) / beps, (bz - bump) / beps)
+    let bump_strength: f32 = if in_dish { 0.045 } else if in_trench { 0.09 } else { 0.028 }
+    let n = pi_unit(pi_sub(n_geom, pi_scale(bump_g, bump_strength)))
+
+    // Hard solar self-shadow ray (dish rim & trench walls cast dramatic razor shadows!)
+    let sun = pi_sun_dir()
+    let ndl = pi_max(0.0, pi_dot(n, sun))
+    let shadow: f32 = 1.0
+    if ndl > 0.001 {
+        let s_ro = pi_add(p_l, pi_scale(n_geom, 0.003))
+        let st: f32 = 0.004
+        for _ss in 0..36 {
+            if st > 1.35 { break }
+            let sp = pi_add(s_ro, pi_scale(sun, st))
+            if pi_len(sp) > 1.08 { break }
+            let sd = pi_station_local_sdf(sp, axis)
+            if sd < 0.0005 {
+                shadow = 0.0
+                break
+            }
+            shadow = pi_min(shadow, pi_clamp01(sd * 90.0 / pi_max(st, 0.05)))
+            st = st + pi_max(sd * 0.85, 0.004)
+        }
+    }
+
+    // Metallic titanium PBR lighting (deep gunmetal base + crisp GGX highlight + cool shadow fill)
+    let base_col = if in_trench { pi_scale(pi_col_hull_dark(), panel_mul * 0.85) }
+                   else if in_dish { pi_scale(pi_lerp3(pi_col_hull_dark(), pi_col_hull_mid(), 0.72), panel_mul * 0.88) }
+                   else { pi_scale(pi_col_hull_light(), panel_mul) }
+
+    let view_d = pi_scale(rd, -1.0)
+    let half_v = pi_unit(pi_add(sun, view_d))
+    let ndh = pi_max(0.0, pi_dot(n, half_v))
+    let ndv = pi_max(0.001, pi_dot(n, view_d))
+    let rough = if in_trench { 0.62 } else if in_dish { 0.46 } else { 0.42 + 0.14 * (1.0 - pi_clamp01(panel_mul - 0.5)) }
+    let a2 = rough * rough * rough * rough
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0
+    let ggx_d = a2 / pi_max(PI_PI * denom * denom, 1.0e-4)
+    let fres = 0.04 + 0.96 * std.f32.pow(1.0 - ndv, 5.0)
+    let spec_k = pi_clamp(ggx_d * (0.24 + 0.48 * fres) * 0.34, 0.0, 2.2)
+
+    let sun_lit = pi_scale(pi_sun_radiance(), ndl * shadow)
+    let diff = pi_mul(base_col, sun_lit)
+    let spec = pi_mul(pi_lerp3(v3(0.62, 0.65, 0.70), base_col, 0.45), pi_scale(sun_lit, spec_k))
+
+    // Readable shadow floor (never crushed flat black) + subtle bounce rim from opposite side
+    let rim_ndl = pi_max(0.0, pi_dot(n, pi_fill_dir()))
+    let fill = pi_mul(base_col, pi_scale(pi_space_fill(), (1.05 + 1.6 * rim_ndl) * ao))
+
+    // Subtle green emerald bounce inside the dish when superlaser emitters charge/fire
+    if in_dish && emitter_charge > 0.001 {
+        let (du, dv, dn) = pi_dish_frame(axis)
+        let rel = pi_sub(p_l, pi_scale(dn, pi_dot(p_l, dn)))
+        let rad = pi_len(rel)
+        let center_glow = std.f32.exp(-rad * rad * 38.0)
+        let rim_bounce = pi_smoothstep(0.46, 0.0, rad) * 0.25
+        let bounce_e = (center_glow * 1.15 + rim_bounce) * emitter_charge
+        emis = pi_add(emis, pi_scale(pi_col_beam_emerald(), bounce_e * 0.22))
+
+        // 8 bright symmetric emitter tower lenses inside the dish perimeter
+        let best_e: f32 = 0.0
+        for ei in 0..8 {
+            let ea = ei.to_f32() * (PI_TAU / 8.0) + (PI_PI / 8.0)
+            let er = 0.395
+            let dx = pi_dot(rel, du) - er * std.f32.cos(ea)
+            let dz = pi_dot(rel, dv) - er * std.f32.sin(ea)
+            let d2 = dx * dx + dz * dz
+            best_e = pi_max(best_e, std.f32.exp(-d2 * 6400.0))
+        }
+        emis = pi_add(emis, pi_scale(pi_col_beam_core(), best_e * emitter_charge * 1.25))
+    }
+
+    // Grazing Fresnel rim highlight separating station cleanly against black space
+    let edge_rim = std.f32.pow(1.0 - ndv, 3.6) * (0.28 + 0.72 * pi_max(0.0, pi_dot(n_geom, sun) + 0.35))
+    let rim_col = pi_scale(v3(0.18, 0.24, 0.34), edge_rim * 0.45)
+
+    // Keep shadow-side viewports visible, gently dampen in direct blazing sun
+    let vp_mix = 1.0 - 0.32 * shadow * ndl
+    let color = pi_add(pi_add(pi_add(diff, spec), fill), pi_add(rim_col, pi_scale(emis, vp_mix)))
+    (true, t * radius, color)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Bloodshot Scene3D Mesh Parity Builder (for GLB / scout / MetalRT)
+// ---------------------------------------------------------------------------
+/// Builds a lathe `bloodshot.Mesh3D` representing the moon-sized station hull with its
+/// equatorial trench and polar tower stubs (axis along +Y, dish axis oriented via Transform3D).
+pub fn pi_build_station_mesh(radius: f32, segments: u64) -> bloodshot.Mesh3D {
+    let prof: Vec<bloodshot.Profile3D> = Vec.with_capacity(28u64)
+    // South polar spire to south hemisphere
+    prof.push(profile3d(0.0, -radius * 1.045))
+    prof.push(profile3d(radius * 0.04, -radius * 1.04))
+    prof.push(profile3d(radius * 0.06, -radius * 0.998))
+    // Lower hemisphere arc up to equatorial trench
+    for i in 0..8 {
+        let a = -PI_PI * 0.47 + (i.to_f32() / 7.0) * (PI_PI * 0.43)
+        prof.push(profile3d(radius * std.f32.cos(a), radius * std.f32.sin(a)))
+    }
+    // Deep carved equatorial trench
+    prof.push(profile3d(radius * 0.998, -radius * PI_TRENCH_HALF_H))
+    prof.push(profile3d(radius * (1.0 - PI_TRENCH_DEPTH), -radius * (PI_TRENCH_HALF_H * 0.85)))
+    prof.push(profile3d(radius * (1.0 - PI_TRENCH_DEPTH), radius * (PI_TRENCH_HALF_H * 0.85)))
+    prof.push(profile3d(radius * 0.998, radius * PI_TRENCH_HALF_H))
+    // Upper hemisphere arc to north polar spire
+    for i in 0..8 {
+        let a = PI_PI * 0.04 + (i.to_f32() / 7.0) * (PI_PI * 0.43)
+        prof.push(profile3d(radius * std.f32.cos(a), radius * std.f32.sin(a)))
+    }
+    prof.push(profile3d(radius * 0.06, radius * 0.998))
+    prof.push(profile3d(radius * 0.04, radius * 1.04))
+    prof.push(profile3d(0.0, radius * 1.045))
+    bloodshot.Mesh3D.lathe(prof.view_of(), segments)
+}
+
+/// Returns locked titanium hull `bloodshot.Material3D` matching the analytic shader.
+pub fn pi_station_hull_material() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: pi_col_hull_light()
+        metallic: 0.72
+        roughness: 0.44
+        texture_strength: 0.12
+        texture_scale: 24.0
+        grain: .Tarnish
+    }
+}

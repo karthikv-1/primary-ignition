@@ -1,0 +1,284 @@
+/// Primary Ignition — Shared Procedural Audio Palette & BS.1770-4 Mastering Chain.
+/// Unbroken single-clock 140.0s (48 kHz stereo) soundtrack design with J-cuts/L-cuts
+/// and the exact 500 ms vacuum silence window (88.500s..89.000s, f2124..f2135).
+/// Zero spoken dialogue, zero human voice tracks.
+namespace bloodshot
+
+// ---------------------------------------------------------------------------
+// 1. Master Audio Timing Constants (Synced to PI_FPS = 24, 140.0s exact)
+// ---------------------------------------------------------------------------
+pub const PI_AUDIO_TARGET_LUFS: f32 = -14.0
+pub const PI_AUDIO_CEILING_DBTP: f32 = -1.0
+
+// Key J-cut / L-cut Cue Timestamps (seconds on the single 140.0s master timeline)
+pub const PI_CUE_DRONE_START_S: f64 = 0.0
+pub const PI_CUE_TRENCH_WHOOSH_JCUT_S: f64 = 27.1   // 0.9s J-cut ahead of Shot 03 (28.0s)
+pub const PI_CUE_DISH_LOCK_JCUT_S: f64 = 41.2       // 0.8s J-cut ahead of Shot 04 (42.0s)
+pub const PI_CUE_VECTOR_LOCK_START_S: f64 = 71.2    // 0.8s J-cut ahead of Shot 06a (72.0s)
+pub const PI_CUE_TURBINE_START_S: f64 = 77.0        // 1.0s J-cut ahead of Shot 06b (78.0s)
+pub const PI_CUE_TURBINE_PEAK_S: f64 = 88.49        // Cuts hard into 500ms vacuum silence at 88.500s
+pub const PI_CUE_IGNITION_S: f64 = 89.0             // Exact Shot 07 start (f2136)
+pub const PI_CUE_IMPACT_S: f64 = 100.0              // Shot 08 start (f2400)
+pub const PI_CUE_DETONATION_S: f64 = 113.0          // Shot 09 start (f2712), delayed sub-bass boom
+pub const PI_CUE_OUTRO_FADE_S: f64 = 136.0          // 4.0s graceful tail into black (140.0s)
+
+/// Deterministic signed noise in `[-1, 1]` from sample index and seed.
+priv fn pi_audio_noise(idx: u64, seed: u32) -> f64 {
+    (pi_hash_f32(idx.to_u32().wrapping_mul(747796405u32) ^ seed.wrapping_mul(2891336453u32)).to_f64() * 2.0) - 1.0
+}
+
+priv fn pi_add_sample(mut tr: audio.sfx.Track, frame: u64, l: f64, r: f64) {
+    if frame >= tr.frames() { return }
+    let idx = frame * 2u64
+    tr.samples[idx] = (tr.samples[idx].to_f64() + l).to_f32()
+    tr.samples[idx + 1u64] = (tr.samples[idx + 1u64].to_f64() + r).to_f32()
+}
+
+/// Converts dBFS to linear gain.
+priv fn pi_db(db: f32) -> f64 {
+    std.f64.pow(10.0, db.to_f64() / 20.0)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Continuous Dark Station Hull Drone (Never Resets Across Cuts)
+// ---------------------------------------------------------------------------
+/// Renders an evolving dark sub-harmonic metallic hull drone spanning `[start_s, end_s]`.
+pub fn pi_add_hull_drone(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let f0 = (start_s * sr).to_u64()
+    let f1 = pi_min(end_s.to_f32(), (tr.frames().to_f64() / sr).to_f32()).to_f64()
+    let end_f = (f1 * sr).to_u64()
+    let g = pi_db(level_db)
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    let ph1: f64 = 0.0
+    let ph2: f64 = 0.0
+    let ph3: f64 = 0.0
+
+    for i in f0..end_f {
+        let t = (i - f0).to_f64() / sr
+        let dur = (end_f - f0).to_f64() / sr
+        let fade_in = pi_clamp01((t / 2.2).to_f32()).to_f64()
+        let fade_out = pi_clamp01(((dur - t) / 2.5).to_f32()).to_f64()
+        let env = fade_in * fade_out
+
+        // Slow detuned 36 Hz / 54 Hz / 72.18 Hz reactor beat harmonics
+        let drift = std.f64.sin(t * 0.11) * 0.35
+        ph1 = ph1 + (36.0 + drift * 0.4) / sr
+        ph2 = ph2 + (54.0 - drift * 0.25) / sr
+        ph3 = ph3 + (72.18 + drift * 0.6) / sr
+        let sub = std.f64.sin(ph1 * 6.283185307) * 0.55
+                + std.f64.sin(ph2 * 6.283185307) * 0.24
+                + std.f64.sin(ph3 * 6.283185307) * 0.14
+
+        // Filtered metallic air rumble
+        let nl = pi_audio_noise(i, 101u32)
+        let nr = pi_audio_noise(i, 202u32)
+        lp_l = lp_l + 0.018 * (nl - lp_l)
+        lp_r = lp_r + 0.018 * (nr - lp_r)
+        let breath = 0.72 + 0.28 * std.f64.sin(t * 0.23)
+
+        let l = (sub + lp_l * 0.45 * breath) * env * g
+        let r = (sub * 0.96 + lp_r * 0.45 * breath) * env * g
+        pi_add_sample(mut tr, i, l, r)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Echoing Metallic Hydraulic / Magnetic Lock Foley
+// ---------------------------------------------------------------------------
+/// Heavy monumental lock clank + pressurized hydraulic hiss + damped steel chamber echoes.
+pub fn pi_add_hydraulic_lock(mut tr: audio.sfx.Track, hit_s: f64, pan: f32, pitch: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let start_f = (hit_s * sr).to_u64()
+    let dur_f = (1.85 * sr).to_u64()
+    let g = pi_db(level_db)
+    let pl = pi_clamp01(0.5 - pan * 0.45).to_f64()
+    let pr = pi_clamp01(0.5 + pan * 0.45).to_f64()
+    let hp: f64 = 0.0
+    let prev_n: f64 = 0.0
+
+    for k in 0..dur_f {
+        let t = k.to_f64() / sr
+        // Primary metallic bolt slam (inharmonic modal cluster)
+        let env_hit = std.f64.exp(-t * 14.0)
+        let body = std.f64.sin(6.283185307 * 92.0 * pitch * t) * std.f64.exp(-t * 9.0) * 0.6
+                 + std.f64.sin(6.283185307 * 247.0 * pitch * t) * std.f64.exp(-t * 16.0) * 0.35
+                 + std.f64.sin(6.283185307 * 612.0 * pitch * t) * std.f64.exp(-t * 28.0) * 0.22
+        // Hydraulic pressure bleed hiss (starts 35ms after lock)
+        let n = pi_audio_noise(start_f + k, 309u32)
+        hp = n - prev_n + 0.85 * hp
+        prev_n = n
+        let hiss_env = if t > 0.035 { std.f64.exp(-(t - 0.035) * 4.2) } else { 0.0 }
+        let hiss = hp * 0.14 * hiss_env
+        // Two distant canyon steel slap-echoes (240ms and 520ms)
+        let echo1 = if t > 0.24 { std.f64.sin(6.283185307 * 92.0 * pitch * (t - 0.24)) * std.f64.exp(-(t - 0.24) * 10.0) * 0.24 } else { 0.0 }
+        let echo2 = if t > 0.52 { std.f64.sin(6.283185307 * 92.0 * pitch * (t - 0.52)) * std.f64.exp(-(t - 0.52) * 8.0) * 0.12 } else { 0.0 }
+
+        let sig = (body * env_hit + hiss + echo1 + echo2) * g
+        pi_add_sample(mut tr, start_f + k, sig * pl, sig * pr)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Climbing Superlaser Turbine / Capacitor Whine
+// ---------------------------------------------------------------------------
+/// Exponentially climbing harmonic reactor whine building tension into the 500ms vacuum drop.
+pub fn pi_add_turbine_whine(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, f0_hz: f64, f1_hz: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let s_f = (start_s * sr).to_u64()
+    let e_f = (end_s * sr).to_u64()
+    let span = (e_f - s_f).to_f64()
+    let g = pi_db(level_db)
+    let ph: f64 = 0.0
+    let ph_h: f64 = 0.0
+    let ph_s: f64 = 0.0
+
+    for i in s_f..e_f {
+        let u = (i - s_f).to_f64() / pi_max(span.to_f32(), 1.0).to_f64()
+        let freq = f0_hz * std.f64.pow(f1_hz / f0_hz, u)
+        ph = ph + freq / sr
+        ph_h = ph_h + (freq * 1.998) / sr
+        ph_s = ph_s + (freq * 0.5) / sr
+
+        let env = (0.18 + 0.82 * u * u) * pi_clamp01(((1.0 - u) * 28.0).to_f32()).to_f64()
+        let wobble = 1.0 + 0.08 * std.f64.sin(u * 42.0)
+        let s_l = (std.f64.sin(ph * 6.283185307) * 0.52
+                 + std.f64.sin(ph_h * 6.283185307) * 0.28 * u
+                 + std.f64.sin(ph_s * 6.283185307) * 0.32) * wobble * env * g
+        let s_r = (std.f64.sin((ph + 0.015) * 6.283185307) * 0.52
+                 + std.f64.sin((ph_h - 0.02) * 6.283185307) * 0.28 * u
+                 + std.f64.sin(ph_s * 6.283185307) * 0.32) * wobble * env * g
+        pi_add_sample(mut tr, i, s_l, s_r)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Crisp 1977-Style Retro Vector Telemetry Chirp (Shot 6a Only)
+// ---------------------------------------------------------------------------
+/// Clean analog phosphor-scope telemetry pip with slight square-harmonic edge.
+pub fn pi_add_vector_chirp(mut tr: audio.sfx.Track, hit_s: f64, freq_hz: f64, dur_s: f64, pan: f32, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let s_f = (hit_s * sr).to_u64()
+    let dur_f = (dur_s * sr).to_u64()
+    let g = pi_db(level_db)
+    let pl = pi_clamp01(0.5 - pan * 0.45).to_f64()
+    let pr = pi_clamp01(0.5 + pan * 0.45).to_f64()
+
+    for k in 0..dur_f {
+        let t = k.to_f64() / sr
+        let u = t / dur_s
+        let atk = pi_clamp01((t / 0.0025).to_f32()).to_f64()
+        let rel = pi_clamp01(((dur_s - t) / 0.008).to_f32()).to_f64()
+        let env = atk * rel * (1.0 - 0.15 * u)
+        let w = std.f64.sin(6.283185307 * freq_hz * t) * 0.82
+              + std.f64.sin(6.283185307 * freq_hz * 3.0 * t) * 0.16
+        let sig = w * env * g
+        pi_add_sample(mut tr, s_f + k, sig * pl, sig * pr)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Layered Harmonic Superlaser Beam Scream (Shot 07)
+// ---------------------------------------------------------------------------
+/// Catastrophic emerald primary ignition blast: transient arc snap + sub drop + harmonic scream.
+pub fn pi_add_beam_scream(mut tr: audio.sfx.Track, hit_s: f64, dur_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let s_f = (hit_s * sr).to_u64()
+    let dur_f = (dur_s * sr).to_u64()
+    let g = pi_db(level_db)
+    let ph_sub: f64 = 0.0
+    let ph_mid: f64 = 0.0
+    let ph_hi: f64 = 0.0
+    let lp: f64 = 0.0
+
+    for k in 0..dur_f {
+        let t = k.to_f64() / sr
+        let u = t / dur_s
+        let atk = pi_clamp01((t / 0.006).to_f32()).to_f64()
+        let tail = std.f64.exp(-u * 1.45) * pi_clamp01(((1.0 - u) * 8.0).to_f32()).to_f64()
+        let env = atk * tail
+
+        // Sub drop 110 -> 34 Hz
+        let f_sub = 34.0 + 76.0 * std.f64.exp(-t * 3.8)
+        let f_mid = 290.0 + 190.0 * std.f64.exp(-t * 1.1) + 18.0 * std.f64.sin(t * 17.0)
+        let f_hi = 1180.0 - 420.0 * u + 45.0 * std.f64.sin(t * 29.0)
+        ph_sub = ph_sub + f_sub / sr
+        ph_mid = ph_mid + f_mid / sr
+        ph_hi = ph_hi + f_hi / sr
+
+        let n = pi_audio_noise(s_f + k, 717u32)
+        lp = lp + 0.14 * (n - lp)
+        let snap = n * std.f64.exp(-t * 24.0) * 0.65
+
+        let voice = std.f64.sin(ph_sub * 6.283185307) * 0.62
+                  + std.f64.tanh(std.f64.sin(ph_mid * 6.283185307) * 2.1) * 0.24
+                  + std.f64.sin(ph_hi * 6.283185307) * 0.16 * std.f64.exp(-t * 0.9)
+                  + lp * 0.42
+                  + snap
+        let sig = voice * env * g
+        pi_add_sample(mut tr, s_f + k, sig, sig * 0.98)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Delayed Sub-Bass Planetary Detonation (Shot 09)
+// ---------------------------------------------------------------------------
+/// Massive delayed planetary core detonation boom with deep tectonic debris rumble tail.
+pub fn pi_add_planetary_detonation(mut tr: audio.sfx.Track, hit_s: f64, delay_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let s_f = ((hit_s + delay_s) * sr).to_u64()
+    let dur_f = (11.5 * sr).to_u64()
+    let g = pi_db(level_db)
+    let ph_sub: f64 = 0.0
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+
+    for k in 0..dur_f {
+        let t = k.to_f64() / sr
+        let atk = pi_clamp01((t / 0.025).to_f32()).to_f64()
+        let env = atk * std.f64.exp(-t * 0.34)
+        let f_sub = 22.0 + 62.0 * std.f64.exp(-t * 1.9)
+        ph_sub = ph_sub + f_sub / sr
+
+        let nl = pi_audio_noise(s_f + k, 911u32)
+        let nr = pi_audio_noise(s_f + k, 929u32)
+        let cutoff = 0.025 + 0.12 * std.f64.exp(-t * 1.4)
+        lp_l = lp_l + cutoff * (nl - lp_l)
+        lp_r = lp_r + cutoff * (nr - lp_r)
+
+        let sub = std.f64.tanh(std.f64.sin(ph_sub * 6.283185307) * 1.6) * 0.72
+        let crack = std.f64.exp(-t * 6.0) * (nl + nr) * 0.25
+        let l = (sub + lp_l * 1.15 + crack) * env * g
+        let r = (sub + lp_r * 1.15 - crack * 0.5) * env * g
+        pi_add_sample(mut tr, s_f + k, l, r)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Exact 500 ms Vacuum Silence Gate & BS.1770-4 Mastering Chain
+// ---------------------------------------------------------------------------
+/// Smoothly gates `[start_s, end_s]` to pure digital vacuum silence (500 ms bridging 6c -> 7).
+pub fn pi_apply_vacuum_silence(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, fade_ms: f64) {
+    let sr = tr.sample_rate.to_f64()
+    let s_f = (start_s * sr).to_u64()
+    let e_f = (end_s * sr).to_u64()
+    let fd = ((fade_ms * 0.001) * sr).to_u64()
+    let max_f = tr.frames()
+
+    for i in s_f..e_f {
+        if i >= max_f { break }
+        let gain: f32 = 0.0
+        if fd > 0u64 && i < s_f + fd {
+            gain = 1.0 - ((i - s_f).to_f32() / fd.to_f32())
+        }
+        let idx = i * 2u64
+        tr.samples[idx] = tr.samples[idx] * gain
+        tr.samples[idx + 1u64] = tr.samples[idx + 1u64] * gain
+    }
+}
+
+/// Applies the unified BS.1770-4 loudness mastering chain (`-14.0 LUFS`, `-1.0 dBTP` ceiling).
+pub fn pi_master_soundtrack(move tr: audio.sfx.Track) -> audio.Buffer {
+    tr.master_clean(PI_AUDIO_TARGET_LUFS, PI_AUDIO_CEILING_DBTP)
+}

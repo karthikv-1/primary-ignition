@@ -1,0 +1,50 @@
+# Build outputs, caches, and Blood toolchain artifacts (strictly local)
+target/
+.blood/
+.bloodshot/
+.toolchain/
+pkg/
+renders/
+out/
+tmp/
+
+# Large binary renders, audio masters, and frame sequences
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.gif
+*.exr
+*.hdr
+*.wav
+*.flac
+*.aiff
+*.raw
+*.rgba
+*.bgra
+*.ppm
+*.glb
+*.gltf
+*.obj
+*.bin
+
+# Loose proof/scratch images outside explicitly committed docs
+*.png
+*.jpg
+*.jpeg
+!docs/**/*.png
+!docs/**/*.jpg
+
+# Native build intermediates
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*~
+*.swp

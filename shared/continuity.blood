@@ -1,0 +1,688 @@
+/// Primary Ignition — Shared Continuity Constants, Math, Starfield & AgX Grade Pipeline.
+/// Frozen Wave 1 contract: ALL 10 shots MUST read lighting, starfield, palette,
+/// AgX exposure/white-balance, anamorphic streak, and global-frame-indexed grain from here.
+namespace bloodshot
+
+// ---------------------------------------------------------------------------
+// 1. Film Format & Editorial Clock (Immutable Global Constants)
+// ---------------------------------------------------------------------------
+pub const PI_WIDTH: u32 = 1920u32
+pub const PI_HEIGHT: u32 = 804u32          // 2.39:1 active picture area
+pub const PI_CONTAINER_W: u32 = 1920u32
+pub const PI_CONTAINER_H: u32 = 1080u32  // 16:9 delivery container with letterbox
+pub const PI_LETTERBOX_PX: u32 = 138u32  // (1080 - 804) / 2
+pub const PI_FPS: u32 = 24u32
+pub const PI_TOTAL_FRAMES: u64 = 3360u64 // 140.0 seconds exact
+pub const PI_DURATION_S: f64 = 140.0
+pub const PI_DURATION_NS: u64 = 140_000_000_000u64
+pub const PI_SAMPLE_RATE: u32 = 48000u32
+
+// Exact 500 ms vacuum silence window bridging Shot 6c into Shot 7 primary ignition.
+pub const PI_SILENCE_START_FRAME: u64 = 2124u64 // 88.500 s
+pub const PI_SILENCE_END_FRAME: u64 = 2136u64   // 89.000 s (exclusive)
+pub const PI_SILENCE_START_S: f64 = 88.5
+pub const PI_SILENCE_END_S: f64 = 89.0
+pub const PI_IGNITION_FRAME: u64 = 2136u64      // 89.000 s
+
+// ---------------------------------------------------------------------------
+// 2. Global Deterministic Seeds & Fixed Lighting Vector
+// ---------------------------------------------------------------------------
+pub const PI_STAR_SEED: u32 = 19770525u32
+pub const PI_STATION_SEED: u32 = 420101u32
+pub const PI_PLANET_SEED: u32 = 773409u32
+pub const PI_FX_SEED: u32 = 880813u32
+pub const PI_GRAIN_SEED_BASE: u32 = 24091977u32
+
+/// Fixed global solar direction (normalized: light comes FROM this direction).
+/// Side-right-above key casting dramatic chiaroscuro half-lit crescent & hard dish shadows.
+pub fn pi_sun_dir() -> V3 {
+    pi_unit(v3(0.86, 0.26, 0.44))
+}
+
+/// Fixed solar linear radiance (calibrated for Blender 5.2 OCIO AgX Base Rec.1886).
+pub fn pi_sun_radiance() -> V3 {
+    v3(2.95, 2.82, 2.60)
+}
+
+/// Subtle cool deep-space fill so titanium metallic darks stay richly readable (never flat black).
+pub fn pi_space_fill() -> V3 {
+    v3(0.022, 0.030, 0.044)
+}
+
+/// Subtle bounced starlight rim direction (opposite-lower cool fill).
+pub fn pi_fill_dir() -> V3 {
+    pi_unit(v3(-0.72, -0.22, -0.66))
+}
+
+// ---------------------------------------------------------------------------
+// 3. Shared Color Palette (Display-Linear Rec.709 constants)
+// ---------------------------------------------------------------------------
+pub fn pi_col_hull_light() -> V3 { v3(0.165, 0.175, 0.192) }    // Weathered titanium (#70747B)
+pub fn pi_col_hull_mid() -> V3 { v3(0.095, 0.102, 0.116) }      // Gunmetal armor plate (#565960)
+pub fn pi_col_hull_dark() -> V3 { v3(0.038, 0.044, 0.054) }     // Deep trench gunmetal (#363A42)
+pub fn pi_col_viewport_warm() -> V3 { v3(3.8, 2.55, 1.05) }     // Tiny warm sodium viewports (#FFE0A8)
+pub fn pi_col_viewport_cool() -> V3 { v3(1.15, 1.75, 2.55) }    // Sparse cool bridge slit (#B8DCFF)
+
+pub fn pi_col_ocean_deep() -> V3 { v3(0.005, 0.028, 0.125) }    // Deep pelagic ocean (#0E2C5E)
+pub fn pi_col_ocean_shelf() -> V3 { v3(0.012, 0.095, 0.155) }   // Coastal continental shelf (#1B566E)
+pub fn pi_col_land_low() -> V3 { v3(0.032, 0.072, 0.026) }      // Deep temperate biome (#314A2B)
+pub fn pi_col_land_arid() -> V3 { v3(0.145, 0.102, 0.052) }     // Arid belt ochre (#6B583E)
+pub fn pi_col_land_rock() -> V3 { v3(0.095, 0.090, 0.084) }     // Alpine ridge (#565450)
+pub fn pi_col_ice() -> V3 { v3(0.46, 0.52, 0.60) }              // Polar snow/ice (#BAC4D1)
+pub fn pi_col_cloud() -> V3 { v3(0.58, 0.61, 0.66) }            // High sunlit cloud albedo (#CDD2DA)
+pub fn pi_col_rayleigh() -> V3 { v3(0.12, 0.42, 1.15) }         // Ice-blue atmospheric limb (#5CAEFF)
+
+pub fn pi_col_beam_core() -> V3 { v3(5.2, 11.5, 6.2) }          // Hot mint-white emerald core
+pub fn pi_col_beam_emerald() -> V3 { v3(0.12, 4.6, 0.92) }      // Saturated superlaser emerald (#28FF7A)
+pub fn pi_col_beam_halo() -> V3 { v3(0.02, 1.15, 0.30) }        // Outer ionized plasma halo (#0D8F47)
+
+pub fn pi_col_magma_hot() -> V3 { v3(11.0, 5.2, 0.85) }         // Incandescent core fissure
+pub fn pi_col_magma_mid() -> V3 { v3(3.6, 0.68, 0.05) }         // Molten mantle orange
+pub fn pi_col_magma_cool() -> V3 { v3(0.32, 0.04, 0.008) }      // Cooling basalt crust crack
+pub fn pi_col_shock_core() -> V3 { v3(7.5, 8.8, 9.6) }          // Razor-bright shockwave edge
+pub fn pi_col_shock_outer() -> V3 { v3(0.75, 1.85, 2.75) }      // Ionized blue-white wake
+pub fn pi_col_vector_green() -> V3 { v3(0.25, 2.2, 0.65) }      // Shot 6a retro phosphor reticle
+pub fn pi_col_vector_amber() -> V3 { v3(2.4, 1.25, 0.22) }      // Shot 6a warning lock bracket
+
+// ---------------------------------------------------------------------------
+// 4. Global AgX Exposure, White Balance & Anamorphic Streak Baseline
+// ---------------------------------------------------------------------------
+pub const PI_EXPOSURE_EV: f32 = 0.0             // Global baseline EV (never drift across cuts)
+pub const PI_LOG_CONTRAST: f32 = 1.08           // Crisp 35mm theatrical punch around 18% grey
+pub const PI_WB_R: f32 = 1.0                    // Locked D65 white balance
+pub const PI_WB_G: f32 = 1.0
+pub const PI_WB_B: f32 = 1.015                  // Hairline cool-steel cinema bias
+pub const PI_VIGNETTE: f32 = 0.18               // Cosine-fourth optical falloff
+pub const PI_GRAIN_STRENGTH: f32 = 0.011        // Fine 35mm silver-halide grain
+pub const PI_ANAMORPHIC_THRESHOLD: f32 = 2.65   // Only super-bright core & sparks trigger streaks
+pub const PI_ANAMORPHIC_STRENGTH: f32 = 0.20    // Unified streak intensity
+pub const PI_ANAMORPHIC_STRETCH: f32 = 3.2      // 2.39:1 horizontal streak aspect
+pub const PI_BLOOM_THRESHOLD: f32 = 1.45        // Soft highlight bloom knee
+pub const PI_BLOOM_STRENGTH: f32 = 0.13         // Restrained optical bloom
+
+/// Locked Bloodshot `CinemaGrade` preset for all 10 shots (with global-frame grain progression).
+pub fn pi_cinema_grade(global_frame: u64) -> bloodshot.gpu.CinemaGrade {
+    let base = bloodshot.gpu.CinemaGrade {
+        agx_ocio: true
+        print_65mm: 0.10
+        pyramid_bloom: true
+        anamorphic_stretch: PI_ANAMORPHIC_STRETCH
+        bloom_threshold: PI_BLOOM_THRESHOLD
+        bloom_radius_px: 34.0
+        bloom_intensity: PI_BLOOM_STRENGTH
+        star_intensity: 0.0
+        halation_threshold: 1.85
+        halation_intensity: 0.045
+        diffusion: 0.05
+        ca_px: 0.25
+        vignette: PI_VIGNETTE
+        grain: PI_GRAIN_STRENGTH
+        grain_size_px: 1.15
+        grain_chroma: 0.18
+        log_contrast: PI_LOG_CONTRAST
+        toe_lift: 0.008
+        toe_warmth: -0.15
+        subtractive_sat: 0.12
+        print_warmth: -0.05
+        ambient_strength: 0.0
+    }
+    base.with_grain_frame(global_frame + PI_GRAIN_SEED_BASE.to_u64(), 0u64)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Immutable 10-Shot Table (3,360 frames / 140.0s @ 24fps)
+// ---------------------------------------------------------------------------
+@derive(Copy, Eq)
+pub enum PiShotId {
+    Shot01Approach,
+    Shot02HullFlyover,
+    Shot03TrenchDive,
+    Shot04DishReveal,
+    Shot05OrbitalAlign,
+    Shot06aVectorLock,
+    Shot06bEmitterSpool,
+    Shot06cPreIgnitionHold,
+    Shot07PrimaryIgnition,
+    Shot08AtmosphericEntry,
+    Shot09CoreRupture,
+    Shot10AftermathDrift,
+}
+
+/// Returns `(start_frame, end_frame_exclusive)` for each shot/sub-shot.
+pub fn pi_shot_span(id: PiShotId) -> (u64, u64) {
+    match id {
+        .Shot01Approach         => (0u64, 336u64),      // 14.0s
+        .Shot02HullFlyover      => (336u64, 672u64),    // 14.0s
+        .Shot03TrenchDive       => (672u64, 1008u64),   // 14.0s
+        .Shot04DishReveal       => (1008u64, 1392u64),  // 16.0s
+        .Shot05OrbitalAlign     => (1392u64, 1728u64),  // 14.0s
+        .Shot06aVectorLock      => (1728u64, 1872u64),  //  6.0s (only shot with retro vector HUD)
+        .Shot06bEmitterSpool    => (1872u64, 2040u64),  //  7.0s
+        .Shot06cPreIgnitionHold => (2040u64, 2136u64),  //  4.0s (last 12f = 500ms vacuum silence)
+        .Shot07PrimaryIgnition  => (2136u64, 2400u64),  // 11.0s
+        .Shot08AtmosphericEntry => (2400u64, 2712u64),  // 13.0s
+        .Shot09CoreRupture      => (2712u64, 3072u64),  // 15.0s
+        .Shot10AftermathDrift   => (3072u64, 3360u64),  // 12.0s (final 48f fade to black)
+    }
+}
+
+pub fn pi_frame_to_s(frame: u64) -> f64 { frame.to_f64() / PI_FPS.to_f64() }
+pub fn pi_frame_to_ns(frame: u64) -> u64 { frame * 1_000_000_000u64 / PI_FPS.to_u64() }
+
+// ---------------------------------------------------------------------------
+// 6. Fast Deterministic Vector, Scalar & Procedural Noise Primitives
+// ---------------------------------------------------------------------------
+pub const PI_PI: f32 = 3.14159265f32
+pub const PI_TAU: f32 = 6.28318530f32
+
+@inline pub fn pi_clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+@inline pub fn pi_clamp01(x: f32) -> f32 { pi_clamp(x, 0.0, 1.0) }
+@inline pub fn pi_lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline pub fn pi_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = pi_clamp01((x - e0) / (e1 - e0))
+    t * t * (3.0 - 2.0 * t)
+}
+@inline pub fn pi_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline pub fn pi_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline pub fn pi_abs(a: f32) -> f32 { if a < 0.0 { -a } else { a } }
+
+@inline pub fn pi_add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline pub fn pi_sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline pub fn pi_scale(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline pub fn pi_mul(a: V3, b: V3) -> V3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+@inline pub fn pi_dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn pi_cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+@inline pub fn pi_len2(a: V3) -> f32 { pi_dot(a, a) }
+@inline pub fn pi_len(a: V3) -> f32 { std.f32.sqrt(pi_len2(a)) }
+@inline pub fn pi_unit(a: V3) -> V3 {
+    let l = pi_len(a)
+    if l > 1.0e-7f32 { pi_scale(a, 1.0 / l) } else { v3(0.0, 1.0, 0.0) }
+}
+@inline pub fn pi_lerp3(a: V3, b: V3, t: f32) -> V3 {
+    v3(pi_lerp(a.x, b.x, t), pi_lerp(a.y, b.y, t), pi_lerp(a.z, b.z, t))
+}
+@inline pub fn pi_reflect(v: V3, n: V3) -> V3 {
+    pi_sub(v, pi_scale(n, 2.0 * pi_dot(v, n)))
+}
+@inline pub fn pi_max3(c: V3) -> f32 { pi_max(c.x, pi_max(c.y, c.z)) }
+
+/// Builds a right-handed orthonormal camera basis `(right, up, fwd)` from `eye`, `target`, `world_up`.
+pub fn pi_camera_basis(eye: V3, target: V3, world_up: V3) -> (V3, V3, V3) {
+    let fwd = pi_unit(pi_sub(target, eye))
+    let right = pi_unit(pi_cross(fwd, world_up))
+    let up = pi_cross(right, fwd)
+    (right, up, fwd)
+}
+
+/// Generates primary ray direction for pixel `(px, py)` in a `w x h` canvas with vertical FOV `fov_y_deg`.
+pub fn pi_camera_ray(px: f32, py: f32, w: f32, h: f32, fov_y_deg: f32, right: V3, up: V3, fwd: V3) -> V3 {
+    let aspect = w / h
+    let tan_half = std.f32.tan(fov_y_deg * PI_PI / 360.0)
+    let ndc_x = ((px + 0.5) / w * 2.0 - 1.0) * aspect * tan_half
+    let ndc_y = (1.0 - (py + 0.5) / h * 2.0) * tan_half
+    pi_unit(pi_add(pi_add(fwd, pi_scale(right, ndc_x)), pi_scale(up, ndc_y)))
+}
+
+/// Analytic ray-sphere intersection. Returns `(hit, t_near, t_far)`.
+pub fn pi_ray_sphere(ro: V3, rd: V3, center: V3, radius: f32) -> (bool, f32, f32) {
+    let oc = pi_sub(ro, center)
+    let b = pi_dot(oc, rd)
+    let c = pi_dot(oc, oc) - radius * radius
+    let disc = b * b - c
+    if disc < 0.0 { return (false, 0.0, 0.0) }
+    let s = std.f32.sqrt(disc)
+    let t0 = -b - s
+    let t1 = -b + s
+    if t1 < 0.0 { return (false, 0.0, 0.0) }
+    (true, t0, t1)
+}
+
+/// Fast deterministic integer hash returning `[0, 1)`.
+@inline pub fn pi_hash_u32(x: u32) -> u32 {
+    let v = x ^ (x >> 16u32)
+    let v2 = v.wrapping_mul(0x7feb352du32)
+    let v3 = v2 ^ (v2 >> 15u32)
+    let v4 = v3.wrapping_mul(0x846ca68bu32)
+    v4 ^ (v4 >> 16u32)
+}
+
+@inline pub fn pi_hash_f32(seed: u32) -> f32 {
+    (pi_hash_u32(seed) >> 8u32).to_f32() * (1.0 / 16777216.0)
+}
+
+@inline pub fn pi_hash3(ix: i32, iy: i32, iz: i32, seed: u32) -> f32 {
+    let h = ix.to_u32().wrapping_mul(374761393u32)
+          ^ iy.to_u32().wrapping_mul(668265263u32)
+          ^ iz.to_u32().wrapping_mul(2147483647u32)
+          ^ seed.wrapping_mul(1274126177u32)
+    pi_hash_f32(h)
+}
+
+@inline pub fn pi_hash2(ix: i32, iy: i32, seed: u32) -> f32 {
+    let h = ix.to_u32().wrapping_mul(374761393u32)
+          ^ iy.to_u32().wrapping_mul(668265263u32)
+          ^ seed.wrapping_mul(1274126177u32)
+    pi_hash_f32(h)
+}
+
+/// Smooth 3D value noise in `[0, 1]`.
+pub fn pi_vnoise3(p: V3, seed: u32) -> f32 {
+    let fx = std.f32.floor(p.x)
+    let fy = std.f32.floor(p.y)
+    let fz = std.f32.floor(p.z)
+    let ix = fx.to_i32()
+    let iy = fy.to_i32()
+    let iz = fz.to_i32()
+    let ux = p.x - fx
+    let uy = p.y - fy
+    let uz = p.z - fz
+    let sx = ux * ux * (3.0 - 2.0 * ux)
+    let sy = uy * uy * (3.0 - 2.0 * uy)
+    let sz = uz * uz * (3.0 - 2.0 * uz)
+
+    let n000 = pi_hash3(ix, iy, iz, seed)
+    let n100 = pi_hash3(ix + 1, iy, iz, seed)
+    let n010 = pi_hash3(ix, iy + 1, iz, seed)
+    let n110 = pi_hash3(ix + 1, iy + 1, iz, seed)
+    let n001 = pi_hash3(ix, iy, iz + 1, seed)
+    let n101 = pi_hash3(ix + 1, iy, iz + 1, seed)
+    let n011 = pi_hash3(ix, iy + 1, iz + 1, seed)
+    let n111 = pi_hash3(ix + 1, iy + 1, iz + 1, seed)
+
+    let nx00 = pi_lerp(n000, n100, sx)
+    let nx10 = pi_lerp(n010, n110, sx)
+    let nx01 = pi_lerp(n001, n101, sx)
+    let nx11 = pi_lerp(n011, n111, sx)
+    pi_lerp(pi_lerp(nx00, nx10, sy), pi_lerp(nx01, nx11, sy), sz)
+}
+
+/// Multi-octave 3D fBM noise in `[0, 1]`.
+pub fn pi_fbm3(p: V3, octaves: i32, seed: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let norm: f32 = 0.0
+    let q = p
+    for o in 0..octaves {
+        sum = sum + amp * pi_vnoise3(q, seed + o.to_u32() * 97u32)
+        norm = norm + amp
+        amp = amp * 0.5
+        q = v3(q.x * 2.03 + 17.1, q.y * 2.01 - 11.7, q.z * 2.05 + 5.3)
+    }
+    if norm > 0.0 { sum / norm } else { 0.0 }
+}
+
+/// Ridged multifractal 3D noise in `[0, 1]` for mountains, crust cracks, and plating.
+pub fn pi_fbm3_ridge(p: V3, octaves: i32, seed: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let norm: f32 = 0.0
+    let q = p
+    for o in 0..octaves {
+        let n = 1.0 - pi_abs(pi_vnoise3(q, seed + o.to_u32() * 131u32) * 2.0 - 1.0)
+        sum = sum + amp * n * n
+        norm = norm + amp
+        amp = amp * 0.5
+        q = v3(q.x * 2.07 - 9.2, q.y * 2.03 + 13.4, q.z * 2.05 - 3.7)
+    }
+    if norm > 0.0 { sum / norm } else { 0.0 }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Locked Deterministic Deep-Space Starfield (Identical Across All 10 Shots)
+// ---------------------------------------------------------------------------
+/// Evaluates scene-linear starfield + ultra-subtle cool galactic dust band for unit ray `rd`.
+pub fn pi_starfield(rd: V3) -> V3 {
+    // Subtle tilted galactic plane dust glow (never muddy, stays deep ink black).
+    let gal_n = pi_unit(v3(-0.34, 0.86, 0.38))
+    let gal_dist = pi_abs(pi_dot(rd, gal_n))
+    let band = std.f32.exp(-gal_dist * gal_dist * 14.0)
+    let dust = pi_fbm3(pi_scale(rd, 5.5), 3, PI_STAR_SEED + 71u32)
+    let dust_fine = pi_vnoise3(pi_scale(rd, 16.0), PI_STAR_SEED + 193u32)
+    let milk = band * dust * (0.6 + 0.4 * dust_fine)
+    let col = v3(
+        0.0022 + milk * 0.009,
+        0.0028 + milk * 0.011,
+        0.0042 + milk * 0.016
+    )
+
+    // Three deterministic angular hash tiers: faint dense, medium, bright hero stars.
+    let s1 = pi_scale(rd, 210.0)
+    let cx1 = std.f32.floor(s1.x).to_i32()
+    let cy1 = std.f32.floor(s1.y).to_i32()
+    let cz1 = std.f32.floor(s1.z).to_i32()
+    let h1 = pi_hash3(cx1, cy1, cz1, PI_STAR_SEED)
+    if h1 > 0.968 {
+        let jx = pi_hash3(cx1, cy1, cz1, PI_STAR_SEED + 11u32)
+        let jy = pi_hash3(cx1, cy1, cz1, PI_STAR_SEED + 23u32)
+        let jz = pi_hash3(cx1, cy1, cz1, PI_STAR_SEED + 37u32)
+        let dx = (s1.x - cx1.to_f32()) - (0.20 + 0.60 * jx)
+        let dy = (s1.y - cy1.to_f32()) - (0.20 + 0.60 * jy)
+        let dz = (s1.z - cz1.to_f32()) - (0.20 + 0.60 * jz)
+        let d2 = dx * dx + dy * dy + dz * dz
+        let bright = std.f32.pow((h1 - 0.968) / 0.032, 2.0)
+        let pt = std.f32.exp(-d2 * 185.0) * bright * 0.95
+        let temp = pi_hash3(cx1, cy1, cz1, PI_STAR_SEED + 53u32)
+        let tint = if temp < 0.3 { v3(0.76, 0.86, 1.0) }
+                   else if temp > 0.78 { v3(1.0, 0.88, 0.74) }
+                   else { v3(0.96, 0.97, 1.0) }
+        col = pi_add(col, pi_scale(tint, pt))
+    }
+
+    // Hero bright stars (crisp pinpoint core + whisper glow)
+    let s2 = pi_scale(rd, 115.0)
+    let cx2 = std.f32.floor(s2.x).to_i32()
+    let cy2 = std.f32.floor(s2.y).to_i32()
+    let cz2 = std.f32.floor(s2.z).to_i32()
+    let h2 = pi_hash3(cx2, cy2, cz2, PI_STAR_SEED + 999u32)
+    if h2 > 0.992 {
+        let jx = pi_hash3(cx2, cy2, cz2, PI_STAR_SEED + 1013u32)
+        let jy = pi_hash3(cx2, cy2, cz2, PI_STAR_SEED + 1021u32)
+        let jz = pi_hash3(cx2, cy2, cz2, PI_STAR_SEED + 1033u32)
+        let dx = (s2.x - cx2.to_f32()) - (0.22 + 0.56 * jx)
+        let dy = (s2.y - cy2.to_f32()) - (0.22 + 0.56 * jy)
+        let dz = (s2.z - cz2.to_f32()) - (0.22 + 0.56 * jz)
+        let d2 = dx * dx + dy * dy + dz * dz
+        let mag = 0.7 + 1.8 * ((h2 - 0.992) / 0.008)
+        let core = std.f32.exp(-d2 * 420.0) * mag
+        let halo = std.f32.exp(-d2 * 64.0) * mag * 0.05
+        let temp = pi_hash3(cx2, cy2, cz2, PI_STAR_SEED + 1061u32)
+        let tint = if temp < 0.4 { v3(0.70, 0.84, 1.0) }
+                   else if temp > 0.8 { v3(1.0, 0.86, 0.68) }
+                   else { v3(0.98, 0.98, 1.0) }
+        col = pi_add(col, pi_scale(tint, core + halo))
+    }
+
+    // Subtle far-off solar disk glint only if camera looks near PI_SUN_DIR
+    let sd = pi_dot(rd, pi_sun_dir())
+    if sd > 0.996 {
+        let core = pi_smoothstep(0.9994, 0.99985, sd) * 9.0
+        let corona = std.f32.pow(pi_clamp01((sd - 0.996) / 0.004), 6.0) * 1.4
+        col = pi_add(col, pi_scale(v3(1.0, 0.95, 0.86), core + corona))
+    }
+    col
+}
+
+// ---------------------------------------------------------------------------
+// 8. Unified HDR Post-Processing & AgX OCIO Tonemap Buffer Pipeline
+// ---------------------------------------------------------------------------
+/// Converts a scene-linear `V3` RGB framebuffer (`w * h`) to sRGB `u8` RGB bytes using:
+/// - Locked exposure EV + D65 white balance
+/// - Separable wide horizontal **anamorphic lens streak** + restrained isotropic bloom
+/// - Cosine-fourth vignette
+/// - Bloodshot's exact **Blender 5.2 OCIO `AgX Base Rec.1886`** (`bloodshot.gpu.agx_ocio_forward`)
+/// - Soft shadow-toe lift so metallic darks remain readable (never flat black)
+/// - **Global-frame-indexed** fine 35mm film grain (never resets across cuts!)
+pub fn pi_post_and_tonemap_agx(
+    hdr: [f32],
+    w: u32,
+    h: u32,
+    global_frame: u64,
+    extra_exposure_ev: f32,
+) -> Vec<u8> {
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let n = wu * hu
+    let exposure_lin = std.f32.pow(2.0, PI_EXPOSURE_EV + extra_exposure_ev)
+
+    // Extract bright-pass buffer at 1/4 resolution for fast bloom + anamorphic horizontal streak
+    let bw = (wu + 3u64) / 4u64
+    let bh = (hu + 3u64) / 4u64
+    let bn = bw * bh
+    let b_r: Vec<f32> = Vec.filled(bn, 0.0)
+    let b_g: Vec<f32> = Vec.filled(bn, 0.0)
+    let b_b: Vec<f32> = Vec.filled(bn, 0.0)
+
+    for by in 0..bh {
+        let y0 = by * 4u64
+        for bx in 0..bw {
+            let x0 = bx * 4u64
+            let sr: f32 = 0.0
+            let sg: f32 = 0.0
+            let sb: f32 = 0.0
+            let cnt: f32 = 0.0
+            for dy in 0..4u64 {
+                let yy = y0 + dy
+                if yy < hu {
+                    for dx in 0..4u64 {
+                        let xx = x0 + dx
+                        if xx < wu {
+                            let idx = (yy * wu + xx) * 3u64
+                            sr = sr + hdr[idx] * exposure_lin * PI_WB_R
+                            sg = sg + hdr[idx + 1u64] * exposure_lin * PI_WB_G
+                            sb = sb + hdr[idx + 2u64] * exposure_lin * PI_WB_B
+                            cnt = cnt + 1.0
+                        }
+                    }
+                }
+            }
+            if cnt > 0.0 {
+                let r = sr / cnt
+                let g = sg / cnt
+                let b = sb / cnt
+                let mx = pi_max(r, pi_max(g, b))
+                let knee = pi_max(0.0, mx - PI_BLOOM_THRESHOLD) / pi_max(mx, 1.0e-4)
+                let bi = by * bw + bx
+                b_r[bi] = r * knee
+                b_g[bi] = g * knee
+                b_b[bi] = b * knee
+            }
+        }
+    }
+
+    // Separable isotropic bloom (horizontal + vertical exponential blur on 1/4-res buffer)
+    let t_r: Vec<f32> = Vec.filled(bn, 0.0)
+    let t_g: Vec<f32> = Vec.filled(bn, 0.0)
+    let t_b: Vec<f32> = Vec.filled(bn, 0.0)
+    let rad_iso: i64 = 12
+    for by in 0..bh {
+        let row = by * bw
+        for bx in 0..bw {
+            let sr: f32 = 0.0
+            let sg: f32 = 0.0
+            let sb: f32 = 0.0
+            let sw: f32 = 0.0
+            let bxi = bx.to_i64()
+            for k in (-rad_iso)..(rad_iso + 1) {
+                let xx = bxi + k
+                if xx >= 0 && xx < bw.to_i64() {
+                    let wt = std.f32.exp(-(k * k).to_f32() / 36.0)
+                    let idx = row + xx.to_u64()
+                    sr = sr + b_r[idx] * wt
+                    sg = sg + b_g[idx] * wt
+                    sb = sb + b_b[idx] * wt
+                    sw = sw + wt
+                }
+            }
+            let out_i = row + bx
+            t_r[out_i] = sr / sw
+            t_g[out_i] = sg / sw
+            t_b[out_i] = sb / sw
+        }
+    }
+    let iso_r: Vec<f32> = Vec.filled(bn, 0.0)
+    let iso_g: Vec<f32> = Vec.filled(bn, 0.0)
+    let iso_b: Vec<f32> = Vec.filled(bn, 0.0)
+    for by in 0..bh {
+        let byi = by.to_i64()
+        for bx in 0..bw {
+            let sr: f32 = 0.0
+            let sg: f32 = 0.0
+            let sb: f32 = 0.0
+            let sw: f32 = 0.0
+            for k in (-rad_iso)..(rad_iso + 1) {
+                let yy = byi + k
+                if yy >= 0 && yy < bh.to_i64() {
+                    let wt = std.f32.exp(-(k * k).to_f32() / 36.0)
+                    let idx = yy.to_u64() * bw + bx
+                    sr = sr + t_r[idx] * wt
+                    sg = sg + t_g[idx] * wt
+                    sb = sb + t_b[idx] * wt
+                    sw = sw + wt
+                }
+            }
+            let out_i = by * bw + bx
+            iso_r[out_i] = sr / sw
+            iso_g[out_i] = sg / sw
+            iso_b[out_i] = sb / sw
+        }
+    }
+
+    // Separable wide horizontal anamorphic lens streak (only super-bright emitters trigger!)
+    let mut_ana_r: Vec<f32> = Vec.filled(bn, 0.0)
+    let mut_ana_g: Vec<f32> = Vec.filled(bn, 0.0)
+    let mut_ana_b: Vec<f32> = Vec.filled(bn, 0.0)
+    let mut_at_r: Vec<f32> = Vec.filled(bn, 0.0)
+    let mut_at_g: Vec<f32> = Vec.filled(bn, 0.0)
+    let mut_at_b: Vec<f32> = Vec.filled(bn, 0.0)
+    // Gentle vertical pre-filter (sigma ~1.6) so horizontal streaks never show scanline banding
+    for by in 0..bh {
+        let byi = by.to_i64()
+        for bx in 0..bw {
+            let mut_sr: f32 = 0.0
+            let mut_sg: f32 = 0.0
+            let mut_sb: f32 = 0.0
+            let mut_sw: f32 = 0.0
+            for k in (-2i64)..(3i64) {
+                let yy = byi + k
+                if yy >= 0 && yy < bh.to_i64() {
+                    let wt = std.f32.exp(-(k * k).to_f32() / 2.2)
+                    let idx = yy.to_u64() * bw + bx
+                    let r = b_r[idx]
+                    let g = b_g[idx]
+                    let b = b_b[idx]
+                    let mx = pi_max(r, pi_max(g, b))
+                    let excess = pi_max(0.0, mx - (PI_ANAMORPHIC_THRESHOLD - PI_BLOOM_THRESHOLD)) / pi_max(mx, 1.0e-4)
+                    mut_sr = mut_sr + r * wt * excess
+                    mut_sg = mut_sg + g * wt * excess
+                    mut_sb = mut_sb + b * wt * excess
+                    mut_sw = mut_sw + wt
+                }
+            }
+            let oi = by * bw + bx
+            mut_at_r[oi] = mut_sr / mut_sw
+            mut_at_g[oi] = mut_sg / mut_sw
+            mut_at_b[oi] = mut_sb / mut_sw
+        }
+    }
+    let rad_ana: i64 = 52
+    for by in 0..bh {
+        let row = by * bw
+        for bx in 0..bw {
+            let mut_sr: f32 = 0.0
+            let mut_sg: f32 = 0.0
+            let mut_sb: f32 = 0.0
+            let mut_sw: f32 = 0.0
+            let bxi = bx.to_i64()
+            for k in (-rad_ana)..(rad_ana + 1) {
+                let xx = bxi + k
+                if xx >= 0 && xx < bw.to_i64() {
+                    let d = pi_abs(k.to_f32())
+                    let wt = std.f32.exp(-d / 20.0)
+                    let idx = row + xx.to_u64()
+                    mut_sr = mut_sr + mut_at_r[idx] * wt
+                    mut_sg = mut_sg + mut_at_g[idx] * wt
+                    mut_sb = mut_sb + mut_at_b[idx] * wt
+                    mut_sw = mut_sw + wt
+                }
+            }
+            let out_i = row + bx
+            // Subtle cool-cyan optical coating shift on anamorphic streaks
+            mut_ana_r[out_i] = (mut_sr / mut_sw) * 0.58
+            mut_ana_g[out_i] = (mut_sg / mut_sw) * 0.98
+            mut_ana_b[out_i] = (mut_sb / mut_sw) * 1.15
+        }
+    }
+    let ana_r = mut_ana_r
+    let ana_g = mut_ana_g
+    let ana_b = mut_ana_b
+
+    // Final full-res composite -> AgX Base Rec.1886 -> toe lift -> global grain -> sRGB u8
+    let out: Vec<u8> = Vec.with_capacity(n * 3u64)
+    let frame_seed = PI_GRAIN_SEED_BASE ^ pi_hash_u32(global_frame.to_u32() + 1u32)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let aspect = wf / hf
+    let slope = PI_LOG_CONTRAST.to_f64()
+
+    for y in 0..hu {
+        let v = (y.to_f32() + 0.5) / hf
+        let fv = v * (bh.to_f32() - 1.0)
+        let by0 = pi_clamp(std.f32.floor(fv), 0.0, (bh - 1u64).to_f32()).to_u64()
+        let by1 = if by0 + 1u64 < bh { by0 + 1u64 } else { by0 }
+        let fy = fv - by0.to_f32()
+        for x in 0..wu {
+            let u = (x.to_f32() + 0.5) / wf
+            let fu = u * (bw.to_f32() - 1.0)
+            let bx0 = pi_clamp(std.f32.floor(fu), 0.0, (bw - 1u64).to_f32()).to_u64()
+            let bx1 = if bx0 + 1u64 < bw { bx0 + 1u64 } else { bx0 }
+            let fx = fu - bx0.to_f32()
+
+            let i00 = by0 * bw + bx0
+            let i10 = by0 * bw + bx1
+            let i01 = by1 * bw + bx0
+            let i11 = by1 * bw + bx1
+
+            let br = pi_lerp(pi_lerp(iso_r[i00], iso_r[i10], fx), pi_lerp(iso_r[i01], iso_r[i11], fx), fy)
+            let bg = pi_lerp(pi_lerp(iso_g[i00], iso_g[i10], fx), pi_lerp(iso_g[i01], iso_g[i11], fx), fy)
+            let bb = pi_lerp(pi_lerp(iso_b[i00], iso_b[i10], fx), pi_lerp(iso_b[i01], iso_b[i11], fx), fy)
+
+            let ar = pi_lerp(pi_lerp(ana_r[i00], ana_r[i10], fx), pi_lerp(ana_r[i01], ana_r[i11], fx), fy)
+            let ag = pi_lerp(pi_lerp(ana_g[i00], ana_g[i10], fx), pi_lerp(ana_g[i01], ana_g[i11], fx), fy)
+            let ab = pi_lerp(pi_lerp(ana_b[i00], ana_b[i10], fx), pi_lerp(ana_b[i01], ana_b[i11], fx), fy)
+
+            // Cosine-fourth optical vignette
+            let dx = (u - 0.5) * aspect
+            let dy = v - 0.5
+            let r2 = (dx * dx + dy * dy) / (0.25 * aspect * aspect + 0.25)
+            let vig = 1.0 - PI_VIGNETTE * r2
+
+            let idx = (y * wu + x) * 3u64
+            let lr = (hdr[idx] * exposure_lin * PI_WB_R + br * PI_BLOOM_STRENGTH + ar * PI_ANAMORPHIC_STRENGTH) * vig
+            let lg = (hdr[idx + 1u64] * exposure_lin * PI_WB_G + bg * PI_BLOOM_STRENGTH + ag * PI_ANAMORPHIC_STRENGTH) * vig
+            let lb = (hdr[idx + 2u64] * exposure_lin * PI_WB_B + bb * PI_BLOOM_STRENGTH + ab * PI_ANAMORPHIC_STRENGTH) * vig
+
+            // Exact Bloodshot Blender 5.2 OCIO AgX Base Rec.1886 display transform
+            let agx_lin = bloodshot.gpu.agx_ocio_forward(
+                bloodshot.gpu.RgbF { r: lr.to_f64(), g: lg.to_f64(), b: lb.to_f64() },
+                slope
+            )
+            let srgb = bloodshot.gpu.cn_to_srgb(agx_lin)
+
+            // Subtle lifted film toe so metallic darks remain readable + cool steel bias
+            let lift = 0.008
+            let sr = srgb.r + lift * (1.0 - srgb.r) * 0.85
+            let sg = srgb.g + lift * (1.0 - srgb.g) * 0.95
+            let sb = srgb.b + lift * (1.0 - srgb.b) * 1.15
+
+            // Global-frame-indexed fine silver-halide film grain (continuous across cuts)
+            let g_luma = (pi_hash2(x.to_i32(), y.to_i32(), frame_seed) - 0.5) * 2.0
+            let g_c = (pi_hash2(x.to_i32(), y.to_i32(), frame_seed.wrapping_add(7919u32)) - 0.5) * 2.0
+            let lum = 0.2126 * sr + 0.7152 * sg + 0.0722 * sb
+            // Slightly stronger in midtones/shadows, softer in bright highlights (real film curve)
+            let grain_w = (PI_GRAIN_STRENGTH.to_f64()) * (0.45 + 0.55 * (1.0 - lum))
+            sr = sr + grain_w * (g_luma.to_f64() + 0.14 * g_c.to_f64())
+            sg = sg + grain_w * (g_luma.to_f64() - 0.05 * g_c.to_f64())
+            sb = sb + grain_w * (g_luma.to_f64() - 0.14 * g_c.to_f64())
+
+            let ur = (pi_clamp01(sr.to_f32()) * 255.0 + 0.5).to_u8()
+            let ug = (pi_clamp01(sg.to_f32()) * 255.0 + 0.5).to_u8()
+            let ub = (pi_clamp01(sb.to_f32()) * 255.0 + 0.5).to_u8()
+            out.push(ur)
+            out.push(ug)
+            out.push(ub)
+        }
+    }
+    out
+}
+
+/// Writes an RGB8 framebuffer (`w * h * 3`) to a PNG file using Bloodshot's native PNG encoder.
+pub fn pi_write_png_rgb(path: str, w: u32, h: u32, rgb: [u8]) needs { std.sys.Fs } fails { Error } {
+    let bytes = bloodshot.measure.encode_png_rgb(w, h, rgb)
+    try { std.sys.Fs.write(path, bytes)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Host, "failed to write PNG '$path'")
+    }
+}

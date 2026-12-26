@@ -1,0 +1,268 @@
+/// Primary Ignition — Sunlit Terrestrial Planet Module.
+/// Deep blue oceans, sculpted continents with mountain relief & biomes, polar ice caps,
+/// multi-layer swirling white cloud deck with shadows, ice-blue Rayleigh atmospheric limb glow,
+/// and crisp day/night terminator. Strictly uninhabited (no human cities/lights).
+namespace bloodshot
+
+pub const PI_PLANET_RADIUS: f32 = 1.0
+pub const PI_ATMO_RADIUS: f32 = 1.078          // Atmospheric outer scattering shell ratio
+pub const PI_CLOUD_ALT: f32 = 1.0085           // Slightly elevated cloud deck ratio
+
+/// Evaluates continent elevation and ridged mountain height on unit sphere direction `p`.
+/// Returns `(elevation_signed, ridge_height)`.
+priv fn planet_terrain(p: V3) -> (f32, f32) {
+    // Domain-warp slightly so continents feel organically tectonic instead of blob noise.
+    let warp = v3(
+        pi_fbm3(pi_scale(p, 2.2), 3, PI_PLANET_SEED + 11u32) - 0.5,
+        pi_fbm3(pi_scale(p, 2.2), 3, PI_PLANET_SEED + 29u32) - 0.5,
+        pi_fbm3(pi_scale(p, 2.2), 3, PI_PLANET_SEED + 47u32) - 0.5
+    )
+    let q = pi_add(p, pi_scale(warp, 0.32))
+    let cont = pi_fbm3(pi_scale(q, 2.15), 5, PI_PLANET_SEED)
+    let detail = pi_fbm3(pi_scale(q, 9.5), 3, PI_PLANET_SEED + 131u32)
+    let ridge = pi_fbm3_ridge(pi_scale(q, 5.2), 4, PI_PLANET_SEED + 211u32)
+    // Sea level tuned for ~68% deep blue ocean / ~32% sculpted continent coverage
+    let elev = (cont + 0.14 * detail + 0.16 * ridge) - 0.57
+    (elev, ridge)
+}
+
+/// Evaluates multi-layer swirling Coriolis cloud density in `[0, 1]` at unit direction `p` and time `t_s`.
+pub fn pi_planet_clouds(p: V3, t_s: f32) -> f32 {
+    let drift = t_s * 0.0045
+    let cd = std.f32.cos(drift)
+    let sd = std.f32.sin(drift)
+    let pr = v3(p.x * cd + p.z * sd, p.y, -p.x * sd + p.z * cd)
+
+    // Trade-wind zonal stretch + cyclonic curl warp
+    let curl_angle = 1.65 * (pi_fbm3(pi_scale(pr, 3.1), 3, PI_PLANET_SEED + 401u32) - 0.5)
+    let cc = std.f32.cos(curl_angle)
+    let sc = std.f32.sin(curl_angle)
+    let lat = pr.y
+    let swirl = v3(
+        (pr.x * cc - pr.z * sc) * 1.15,
+        lat * 1.55 + 0.18 * std.f32.sin(pr.x * 4.5 + lat * 3.0),
+        (pr.x * sc + pr.z * cc) * 1.15
+    )
+
+    let deck_low = pi_fbm3(pi_scale(swirl, 2.85), 5, PI_PLANET_SEED + 503u32)
+    let deck_high = pi_fbm3(pi_add(pi_scale(swirl, 6.4), v3(4.1, -2.3, 1.7)), 3, PI_PLANET_SEED + 617u32)
+    let raw = deck_low * 0.72 + deck_high * 0.28
+    // Distinct cloud bands with generous deep ocean windows peeking through
+    pi_smoothstep(0.54, 0.77, raw)
+}
+
+/// Computes optical-depth Rayleigh atmospheric limb scatter added along ray `(ro, rd)`
+/// over the planet sphere centered at `center` with radius `radius`.
+pub fn pi_planet_atmosphere(
+    ro: V3,
+    rd: V3,
+    center: V3,
+    radius: f32,
+    hit_surface: bool,
+    t_surface: f32,
+    beam_hit_dir: V3,
+    beam_power: f32,
+) -> V3 {
+    let atmo_r = radius * PI_ATMO_RADIUS
+    let (ahit, at0, at1) = pi_ray_sphere(ro, rd, center, atmo_r)
+    if !ahit { return v3(0.0, 0.0, 0.0) }
+
+    let t0 = pi_max(0.0, at0)
+    let t1 = if hit_surface { pi_min(at1, t_surface) } else { at1 }
+    if t1 <= t0 { return v3(0.0, 0.0, 0.0) }
+
+    let sun = pi_sun_dir()
+    let seg = t1 - t0
+    let steps: i32 = 12
+    let dt = seg / steps.to_f32()
+    let h_scale = (atmo_r - radius) * 0.28
+
+    let scatter = v3(0.0, 0.0, 0.0)
+    let opt_depth: f32 = 0.0
+    for i in 0..steps {
+        let tm = t0 + (i.to_f32() + 0.5) * dt
+        let p = pi_add(ro, pi_scale(rd, tm))
+        let rel = pi_sub(p, center)
+        let r = pi_len(rel)
+        let alt = pi_max(0.0, r - radius)
+        let dens = std.f32.exp(-alt / h_scale)
+        opt_depth = opt_depth + dens * dt / radius
+
+        let n_p = pi_scale(rel, 1.0 / pi_max(r, 1.0e-4))
+        let s_dot = pi_dot(n_p, sun)
+        // Smooth crisp terminator falloff with subtle twilight warmth right at s_dot ~ 0
+        let day = pi_smoothstep(-0.14, 0.24, s_dot)
+        let twilight = std.f32.exp(-((s_dot + 0.03) * (s_dot + 0.03)) / 0.015)
+
+        let rayleigh_col = pi_lerp3(
+            pi_col_rayleigh(),
+            v3(0.95, 0.42, 0.20), // subtle grazing sunset band on terminator
+            twilight * 0.28
+        )
+        let trans = std.f32.exp(-opt_depth * 1.65)
+        let outer_env = pi_smoothstep(atmo_r, radius + (atmo_r - radius) * 0.15, r)
+        scatter = pi_add(scatter, pi_scale(rayleigh_col, dens * outer_env * dt / radius * day * trans * 8.2))
+
+        // Localized emerald atmospheric ionization around the superlaser entry column
+        if beam_power > 0.001 {
+            let b_dot = pi_dot(n_p, beam_hit_dir)
+            let ion = std.f32.exp(-((1.0 - b_dot) * 58.0)) * beam_power
+            scatter = pi_add(scatter, pi_scale(pi_col_beam_emerald(), dens * outer_env * dt / radius * ion * 12.0))
+        }
+    }
+
+    // Subtle forward/grazing limb enhancement for non-surface rays passing near the horizon
+    if !hit_surface {
+        let tm_mid = 0.5 * (t0 + t1)
+        let p_mid = pi_add(ro, pi_scale(rd, tm_mid))
+        let rel_m = pi_sub(p_mid, center)
+        let r_m = pi_len(rel_m)
+        let nm = pi_scale(rel_m, 1.0 / pi_max(r_m, 1.0e-4))
+        let lim = pi_smoothstep(atmo_r, radius, r_m)
+        let sun_lim = pi_smoothstep(-0.18, 0.30, pi_dot(nm, sun))
+        scatter = pi_add(scatter, pi_scale(pi_col_rayleigh(), lim * lim * lim * sun_lim * 0.85))
+    }
+
+    scatter
+}
+
+/// Traces and shades the sunlit terrestrial planet (without or with active superlaser impact/fracture).
+/// Returns `(hit_surface, t_hit, surface_plus_atmo_rgb)`.
+/// Pass `fracture_progress = 0.0` and `beam_power = 0.0` for pristine planetary shots.
+pub fn pi_trace_planet(
+    ro: V3,
+    rd: V3,
+    center: V3,
+    radius: f32,
+    t_s: f32,
+    impact_dir: V3,
+    beam_power: f32,
+    fracture_progress: f32,
+) -> (bool, f32, V3) {
+    let (hit, t0, _t1) = pi_ray_sphere(ro, rd, center, radius)
+    let t_hit = if hit && t0 > 0.0 { t0 } else { 1.0e9 }
+    let valid_hit = hit && t0 > 0.0
+
+    let surf_col = v3(0.0, 0.0, 0.0)
+    if valid_hit {
+        let p_w = pi_add(ro, pi_scale(rd, t_hit))
+        let n_geom = pi_unit(pi_sub(p_w, center))
+        let sun = pi_sun_dir()
+        let view_d = pi_scale(rd, -1.0)
+        let ndl_geom = pi_dot(n_geom, sun)
+        let ndv = pi_max(0.001, pi_dot(n_geom, view_d))
+
+        // Terrain elevation + ridged mountains + subtle tangent bump gradient
+        let (elev, ridge) = planet_terrain(n_geom)
+        let eps: f32 = 0.0045
+        let (ex, _) = planet_terrain(pi_unit(pi_add(n_geom, v3(eps, 0.0, 0.0))))
+        let (ey, _) = planet_terrain(pi_unit(pi_add(n_geom, v3(0.0, eps, 0.0))))
+        let (ez, _) = planet_terrain(pi_unit(pi_add(n_geom, v3(0.0, 0.0, eps))))
+        let tgrad = v3((ex - elev) / eps, (ey - elev) / eps, (ez - elev) / eps)
+        let n_land = pi_unit(pi_sub(n_geom, pi_scale(tgrad, 0.42)))
+
+        let abs_lat = pi_abs(n_geom.y)
+        let ice_mask = pi_smoothstep(0.76, 0.89, abs_lat + 0.08 * (pi_fbm3(pi_scale(n_geom, 5.0), 2, PI_PLANET_SEED + 77u32) - 0.5))
+
+        let is_land = elev > 0.0
+        let albedo = v3(0.0, 0.0, 0.0)
+        let rough: f32 = 0.85
+        let n_shade = n_geom
+
+        if !is_land {
+            // Deep blue oceans with turquoise shallow continental shelf
+            let shelf = pi_smoothstep(-0.07, -0.001, elev)
+            albedo = pi_lerp3(pi_col_ocean_deep(), pi_col_ocean_shelf(), shelf * 0.82)
+            // Subtle ocean micro-ripple normal
+            let rip = pi_vnoise3(pi_scale(n_geom, 48.0), PI_PLANET_SEED + 907u32) - 0.5
+            n_shade = pi_unit(pi_add(n_geom, pi_scale(v3(rip, rip * 0.5, -rip), 0.015)))
+            rough = 0.14
+        } else {
+            // Sculpted continental biomes: lush lowlands -> ochre arid belt -> alpine grey -> snow peaks
+            let h01 = pi_clamp01(elev * 3.8)
+            let arid_lat = std.f32.exp(-((abs_lat - 0.34) * (abs_lat - 0.34)) / 0.045)
+            let arid_m = pi_clamp01(arid_lat * (0.55 + 0.8 * pi_fbm3(pi_scale(n_geom, 4.2), 2, PI_PLANET_SEED + 313u32)))
+            let veg = pi_lerp3(pi_col_land_low(), pi_col_land_arid(), arid_m * 0.78)
+            let rock_m = pi_smoothstep(0.32, 0.68, h01 + ridge * 0.25)
+            let snow_m = pi_smoothstep(0.72, 0.90, h01 + ridge * 0.18)
+            albedo = pi_lerp3(veg, pi_col_land_rock(), rock_m)
+            albedo = pi_lerp3(albedo, pi_col_ice(), snow_m * 0.85)
+            n_shade = n_land
+            rough = 0.82 - 0.15 * snow_m
+        }
+        albedo = pi_lerp3(albedo, pi_col_ice(), ice_mask * 0.92)
+
+        // Cloud deck sampling + soft projected cloud shadow along sun vector
+        let cloud_pos = pi_unit(pi_add(n_geom, pi_scale(rd, -0.004)))
+        let cloud_d = pi_planet_clouds(cloud_pos, t_s)
+        let shadow_pos = pi_unit(pi_add(n_geom, pi_scale(sun, 0.016)))
+        let cloud_sh = 1.0 - 0.58 * pi_planet_clouds(shadow_pos, t_s)
+
+        // Crisp day/night terminator with soft twilight rolloff
+        let ndl_term = pi_smoothstep(-0.04, 0.12, ndl_geom)
+        let ndl_surf = pi_max(0.0, pi_dot(n_shade, sun)) * ndl_term * cloud_sh
+
+        // Surface diffuse + solar GGX glint (crisp specular over ocean!)
+        let sun_l = pi_scale(pi_sun_radiance(), ndl_surf)
+        let lit = pi_mul(albedo, sun_l)
+
+        if !is_land && ice_mask < 0.5 {
+            let half_v = pi_unit(pi_add(sun, view_d))
+            let ndh = pi_max(0.0, pi_dot(n_shade, half_v))
+            let a2 = rough * rough * rough * rough
+            let denom = ndh * ndh * (a2 - 1.0) + 1.0
+            let spec_d = a2 / pi_max(PI_PI * denom * denom, 1.0e-4)
+            let fres = 0.025 + 0.975 * std.f32.pow(1.0 - ndv, 5.0)
+            let glint = pi_clamp(spec_d * fres * 0.65, 0.0, 4.5) * (1.0 - cloud_d * 0.85) * ndl_term * cloud_sh
+            lit = pi_add(lit, pi_scale(pi_sun_radiance(), glint))
+        }
+
+        // Cool readable night-side ambient floor (zero human city lights)
+        let night_fill = pi_mul(albedo, pi_scale(pi_space_fill(), 0.14 + 0.10 * ndv))
+        lit = pi_add(lit, night_fill)
+
+        // Blend swirling white cloud deck on top (self-lit by crisp solar terminator)
+        let cloud_ndl = pi_max(0.0, ndl_geom) * pi_smoothstep(-0.04, 0.12, ndl_geom)
+        let cloud_lit = pi_add(
+            pi_mul(pi_col_cloud(), pi_scale(pi_sun_radiance(), cloud_ndl * 0.88)),
+            pi_scale(pi_space_fill(), 0.18)
+        )
+        // Slight warm-amber twilight tint on cloud edges right along the terminator
+        let tw_edge = std.f32.exp(-((ndl_geom - 0.03) * (ndl_geom - 0.03)) / 0.0035)
+        let cloud_tw = pi_add(cloud_lit, pi_scale(v3(0.42, 0.17, 0.07), tw_edge * 0.42))
+        surf_col = pi_lerp3(lit, cloud_tw, cloud_d * 0.84)
+
+        // Subtle aerial perspective blue haze over sunlit hemisphere at grazing viewing angles
+        let haze = std.f32.pow(1.0 - ndv, 3.4) * pi_smoothstep(-0.08, 0.25, ndl_geom)
+        surf_col = pi_lerp3(surf_col, pi_scale(pi_col_rayleigh(), 0.45), haze * 0.30)
+
+        // Optional superlaser emerald bounce & tectonic magma crust fracture (Shots 08–09 / Lookdev)
+        if beam_power > 0.001 || fracture_progress > 0.001 {
+            let fx_col = pi_eval_crust_fracture(n_geom, impact_dir, beam_power, fracture_progress, t_s)
+            surf_col = pi_add(surf_col, fx_col)
+        }
+    }
+
+    // Wrap Rayleigh atmospheric limb shell in front of / around the planet silhouette
+    let atmo = pi_planet_atmosphere(ro, rd, center, radius, valid_hit, t_hit, impact_dir, beam_power)
+    (valid_hit, t_hit, pi_add(surf_col, atmo))
+}
+
+// ---------------------------------------------------------------------------
+// 2. Bloodshot Scene3D Mesh Parity Builder
+// ---------------------------------------------------------------------------
+/// Builds a `bloodshot.Mesh3D` sphere for the terrestrial world (used by `Scene3D` / scout).
+pub fn pi_build_planet_mesh(radius: f32, subdivisions: u64) -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.sphere(radius, subdivisions)
+}
+
+/// Returns a locked base terrestrial ocean-globe `bloodshot.Material3D` for `Scene3D` parity.
+pub fn pi_planet_base_material() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: pi_col_ocean_deep()
+        roughness: 0.24
+        base_ior: 1.333
+        clearcoat: 0.25
+        coat_roughness: 0.12
+    }
+}

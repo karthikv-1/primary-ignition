@@ -1,0 +1,234 @@
+/// Primary Ignition — Wave 1 Lookdev Proof Renderer.
+/// Renders the two full-resolution 1920x804 (2.39:1) lookdev proof stills:
+///   1. target/wave1/station_dish_test.png
+///   2. target/wave1/planet_and_beam_test.png
+/// Uses shared/continuity, shared/station, shared/planet, shared/fx, and shared/audio_palette.
+namespace bloodshot.pi_wave1
+
+/// Renders proof still 1: heroic three-quarter view of the moon-sized battle station,
+/// concave superlaser dish, deep equatorial trench, polar tower, and warm viewport grids.
+priv fn render_station_still(out_path: str, w: u32, h: u32) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { bloodshot.Error } {
+    let t0 = std.sys.Clock.now()
+    let center = bloodshot.v3(0.0, 0.0, 0.0)
+    let radius: f32 = 1.0
+    let axis = bloodshot.pi_dish_axis()
+
+    // Heroic 3/4 framing showing full station sphere, north polar tower, dish concavity, and trench
+    let eye = bloodshot.v3(-0.78, 0.34, 3.55)
+    let target = bloodshot.v3(0.06, 0.04, 0.0)
+    let (right, up, fwd) = bloodshot.pi_camera_basis(eye, target, bloodshot.v3(0.0, 1.0, 0.0))
+    let fov_y_deg: f32 = 38.0
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    // Subtle pre-charge glint inside the 8 perimeter emitter lenses (0.28) to read dish geometry
+    let emitter_charge: f32 = 0.28
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = bloodshot.pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+            let (hit, t_hit, st_col) = bloodshot.pi_trace_station(eye, rd, center, radius, axis, emitter_charge)
+            let col = if hit { st_col } else { bloodshot.pi_starfield(rd) }
+            // Very subtle ionized rim glint at the 8 dish emitters (no full beam yet in still 1)
+            let t_occ = if hit { t_hit } else { 1.0e9 }
+            if !hit || t_occ > 0.0 {
+                let focus_glow = bloodshot.pi_eval_superlaser_beam(
+                    eye, rd, center, radius, axis,
+                    bloodshot.pi_dish_focus_point(center, radius, axis),
+                    0.0, 0.0, 48.0, t_occ
+                )
+                col = bloodshot.pi_add(col, focus_glow)
+            }
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    // Global frame f1200 (mid Shot 04 Dish Reveal) so grain matches film timeline
+    let rgb = bloodshot.pi_post_and_tonemap_agx(hdr.view_of(), w, h, 1200u64, 0.0)
+    bloodshot.pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+/// Renders proof still 2: sunlit terrestrial planet (oceans, continents, clouds, Rayleigh limb),
+/// battle station dish edge on upper-left firing the 8-beam emerald tributary convergence +
+/// composite superlaser lance into the planet with nascent radial magma crust fractures.
+priv fn render_planet_beam_still(out_path: str, w: u32, h: u32) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { bloodshot.Error } {
+    let t0 = std.sys.Clock.now()
+
+    // Planet fills the center-right third of the 2.39:1 frame with sweeping Rayleigh limb
+    let planet_c = bloodshot.v3(0.72, 0.06, 0.0)
+    let planet_r: f32 = 1.02
+
+    // Battle station positioned left-of-center slightly lower so its northern-hemisphere dish
+    // sits cleanly ABOVE the equatorial trench while firing gently upward-right into the planet
+    let station_c = bloodshot.v3(-2.14, -0.44, 0.56)
+    let station_r: f32 = 0.72
+    let raw_to_planet = bloodshot.pi_unit(bloodshot.pi_sub(planet_c, station_c))
+    let dish_axis = bloodshot.pi_unit(bloodshot.v3(raw_to_planet.x, 0.44, 0.24))
+
+    // Impact point on the visible sunlit/terminator face of the planet
+    let impact_dir = bloodshot.pi_unit(bloodshot.v3(-0.68, 0.16, 0.71))
+    let target_pos = bloodshot.pi_add(planet_c, bloodshot.pi_scale(impact_dir, planet_r * 0.995))
+
+    let eye = bloodshot.v3(-0.18, 0.06, 4.18)
+    let target = bloodshot.v3(0.05, 0.02, 0.0)
+    let (right, up, fwd) = bloodshot.pi_camera_basis(eye, target, bloodshot.v3(0.0, 1.0, 0.0))
+    let fov_y_deg: f32 = 36.0
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    let t_s: f32 = 102.5 // Shot 08 mid-impact timeline position
+    let beam_power: f32 = 0.78
+    let tributary_charge: f32 = 0.85
+    let fracture_progress: f32 = 0.45
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = bloodshot.pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+
+            // Background starfield
+            let col = bloodshot.pi_starfield(rd)
+            let t_occ: f32 = 1.0e9
+
+            // Planet + cloud deck + Rayleigh limb + magma crust fracture
+            let (p_hit, p_t, p_col) = bloodshot.pi_trace_planet(
+                eye, rd, planet_c, planet_r, t_s, impact_dir, beam_power * 0.9, fracture_progress
+            )
+            if p_hit {
+                col = p_col
+                t_occ = p_t
+            } else {
+                // Atmospheric limb wraps cleanly over starfield around planet silhouette
+                col = bloodshot.pi_add(col, p_col)
+            }
+
+            // Battle station silhouette edge on upper-left firing the dish
+            let (s_hit, s_t, s_col) = bloodshot.pi_trace_station(
+                eye, rd, station_c, station_r, dish_axis, 0.95
+            )
+            if s_hit && s_t < t_occ {
+                col = s_col
+                t_occ = s_t
+            }
+
+            // 8-beam emerald tributary convergence + blazing composite superlaser lance
+            let beam = bloodshot.pi_eval_superlaser_beam(
+                eye, rd, station_c, station_r, dish_axis,
+                target_pos, tributary_charge, beam_power, t_s, t_occ + 0.08
+            )
+            col = bloodshot.pi_add(col, beam)
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    // Global frame f2460 (Shot 08 mid-impact) so grain progresses on global clock
+    let rgb = bloodshot.pi_post_and_tonemap_agx(hdr.view_of(), w, h, 2460u64, 0.0)
+    bloodshot.pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+/// Smoke-checks every shared audio primitive and BS.1770-4 mastering chain (short 4s test).
+priv fn smoke_test_audio() -> (f32, f32) {
+    let tr = audio.sfx.Track.new(bloodshot.ms(4000), bloodshot.PI_SAMPLE_RATE)
+    bloodshot.pi_add_hull_drone(mut tr, 0.0, 4.0, -18.0)
+    bloodshot.pi_add_hydraulic_lock(mut tr, 0.4, -0.3, 1.0, -12.0)
+    bloodshot.pi_add_vector_chirp(mut tr, 0.8, 1320.0, 0.12, 0.2, -14.0)
+    bloodshot.pi_add_turbine_whine(mut tr, 0.9, 1.8, 140.0, 1420.0, -16.0)
+    bloodshot.pi_apply_vacuum_silence(mut tr, 1.8, 2.3, 12.0)
+    bloodshot.pi_add_beam_scream(mut tr, 2.3, 1.4, -9.0)
+    bloodshot.pi_add_planetary_detonation(mut tr, 2.3, 0.35, -8.0)
+    let master = bloodshot.pi_master_soundtrack(move tr)
+    let rep = bloodshot.analyze_audio(master, bloodshot.AudioGateConfig.default())
+    (rep.integrated_lufs, rep.true_peak_dbtp)
+}
+
+/// Parse optional `--w W --h H --out-dir DIR` arguments so quick drafts stay easy.
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run_wave1()
+    }
+}
+
+priv fn parse_u32_or(s: str, fallback: u32) -> u32 {
+    let mut_acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        mut_acc = mut_acc * 10u64 + (c - 48u8).to_u64()
+    }
+    mut_acc.to_u32()
+}
+
+priv fn run_wave1() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let w: u32 = bloodshot.PI_WIDTH
+    let h: u32 = bloodshot.PI_HEIGHT
+    let out_dir: str = "target/wave1"
+    let skip_audio = false
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--w" && i + 1u64 < args.len() {
+            w = parse_u32_or(args[i + 1u64], w)
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = parse_u32_or(args[i + 1u64], h)
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--skip-audio" {
+            skip_audio = true
+            i = i + 1u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        std.sys.Fs.make_dir_all(out_dir)?
+        let p1 = "$out_dir/station_dish_test.png"
+        let p2 = "$out_dir/planet_and_beam_test.png"
+        let dt1 = render_station_still(p1, w, h)?
+        std.sys.Stdio.write_out("wave1: wrote $p1 (${w}x${h}) in ${dt1}s\n")?
+        let dt2 = render_planet_beam_still(p2, w, h)?
+        std.sys.Stdio.write_out("wave1: wrote $p2 (${w}x${h}) in ${dt2}s\n")?
+        if !skip_audio {
+            let (lufs, dbtp) = smoke_test_audio()
+            std.sys.Stdio.write_out("wave1: audio_palette smoke OK (LUFS=${lufs}, true_peak_dBTP=${dbtp})\n")?
+        }
+        0u8
+    } catch {
+        bloodshot.Error { detail, .. } => {
+            std.sys.Stdio.eprintln("wave1 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("wave1 io error")
+            1u8
+        }
+    }
+}
