@@ -429,6 +429,7 @@ pub fn pi_post_and_tonemap_agx(
     let exposure_lin = std.f32.pow(2.0, PI_EXPOSURE_EV + extra_exposure_ev)
 
     // Extract bright-pass buffer at 1/4 resolution for fast bloom + anamorphic horizontal streak
+    // (Sanitize non-finite/negative samples so a rogue NaN/Inf can never poison a whole blur row.)
     let bw = (wu + 3u64) / 4u64
     let bh = (hu + 3u64) / 4u64
     let bn = bw * bh
@@ -451,9 +452,15 @@ pub fn pi_post_and_tonemap_agx(
                         let xx = x0 + dx
                         if xx < wu {
                             let idx = (yy * wu + xx) * 3u64
-                            sr = sr + hdr[idx] * exposure_lin * PI_WB_R
-                            sg = sg + hdr[idx + 1u64] * exposure_lin * PI_WB_G
-                            sb = sb + hdr[idx + 2u64] * exposure_lin * PI_WB_B
+                            let hr = hdr[idx]
+                            let hg = hdr[idx + 1u64]
+                            let hb = hdr[idx + 2u64]
+                            let r_s = if hr == hr && hr > 0.0 && hr < 1.0e5 { hr } else { 0.0 }
+                            let g_s = if hg == hg && hg > 0.0 && hg < 1.0e5 { hg } else { 0.0 }
+                            let b_s = if hb == hb && hb > 0.0 && hb < 1.0e5 { hb } else { 0.0 }
+                            sr = sr + r_s * exposure_lin * PI_WB_R
+                            sg = sg + g_s * exposure_lin * PI_WB_G
+                            sb = sb + b_s * exposure_lin * PI_WB_B
                             cnt = cnt + 1.0
                         }
                     }
@@ -641,9 +648,15 @@ pub fn pi_post_and_tonemap_agx(
             let vig = 1.0 - PI_VIGNETTE * r2
 
             let idx = (y * wu + x) * 3u64
-            let lr = (hdr[idx] * exposure_lin * PI_WB_R + br * PI_BLOOM_STRENGTH + ar * PI_ANAMORPHIC_STRENGTH) * vig
-            let lg = (hdr[idx + 1u64] * exposure_lin * PI_WB_G + bg * PI_BLOOM_STRENGTH + ag * PI_ANAMORPHIC_STRENGTH) * vig
-            let lb = (hdr[idx + 2u64] * exposure_lin * PI_WB_B + bb * PI_BLOOM_STRENGTH + ab * PI_ANAMORPHIC_STRENGTH) * vig
+            let hr = hdr[idx]
+            let hg = hdr[idx + 1u64]
+            let hb = hdr[idx + 2u64]
+            let r_s = if hr == hr && hr > 0.0 && hr < 1.0e5 { hr } else { 0.0 }
+            let g_s = if hg == hg && hg > 0.0 && hg < 1.0e5 { hg } else { 0.0 }
+            let b_s = if hb == hb && hb > 0.0 && hb < 1.0e5 { hb } else { 0.0 }
+            let lr = (r_s * exposure_lin * PI_WB_R + br * PI_BLOOM_STRENGTH + ar * PI_ANAMORPHIC_STRENGTH) * vig
+            let lg = (g_s * exposure_lin * PI_WB_G + bg * PI_BLOOM_STRENGTH + ag * PI_ANAMORPHIC_STRENGTH) * vig
+            let lb = (b_s * exposure_lin * PI_WB_B + bb * PI_BLOOM_STRENGTH + ab * PI_ANAMORPHIC_STRENGTH) * vig
 
             // Exact Bloodshot Blender 5.2 OCIO AgX Base Rec.1886 display transform
             let agx_lin = bloodshot.gpu.agx_ocio_forward(

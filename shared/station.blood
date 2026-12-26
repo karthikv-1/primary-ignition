@@ -100,8 +100,8 @@ pub fn pi_station_local_sdf(p: V3, axis: V3) -> f32 {
             let well_wall = rho - 0.068
             d = pi_max(d, -pi_max(well_wall, well_cut))
         }
-        // 8 physical symmetric perimeter emitter towers rising inside the bowl
-        if rho > 0.30 && rho < 0.43 && ax_d > 0.78 && ax_d < 1.02 {
+        // 8 physical symmetric perimeter emitter towers rising inside the bowl (sharp dark-metallic pylons)
+        if rho > 0.31 && rho < 0.42 && ax_d > 0.82 && ax_d < 1.02 {
             let (du, dv, _dn) = pi_dish_frame(axis)
             let px = pi_dot(rel, du)
             let pz = pi_dot(rel, dv)
@@ -111,8 +111,11 @@ pub fn pi_station_local_sdf(p: V3, axis: V3) -> f32 {
             let tower_r = 0.365
             let tx = rho * std.f32.cos(mod_a) - tower_r
             let tz = rho * std.f32.sin(mod_a)
-            let horiz = std.f32.sqrt(tx * tx + tz * tz) - 0.022
-            let vert = pi_abs(ax_d - 0.902) - 0.028
+            // Taper slightly narrower toward the emitter tip for a sharper armored pylon silhouette
+            let h_frac = pi_clamp01((ax_d - 0.875) / 0.068)
+            let rad_taper = pi_lerp(0.022, 0.013, h_frac)
+            let horiz = std.f32.sqrt(tx * tx + tz * tz) - rad_taper
+            let vert = pi_abs(ax_d - 0.908) - 0.036
             let tower_d = pi_max(horiz, vert)
             d = pi_min(d, tower_d)
         }
@@ -243,6 +246,23 @@ priv fn station_surface_detail(p: V3, axis: V3) -> (f32, f32, f32, f32, f32, V3,
         let ao = (0.46 + 0.54 * norm_r) * (0.78 + 0.22 * tier_lip) * (1.0 - 0.18 * spoke_major)
         let rough = 0.36 + 0.22 * wedge_h
         let metal = 0.72 + 0.18 * spoke_major
+
+        // Dark-metallic armored emitter towers (no bright white caps before charge/ignition)
+        let ax_d_t = pi_dot(p, dn)
+        if rad_d > 0.335 && rad_d < 0.398 && ax_d_t > 0.885 {
+            let e_ang = ang - (PI_PI / 8.0)
+            let e_sector = PI_TAU / 8.0
+            let e_mod = e_ang - std.f32.floor(e_ang / e_sector + 0.5) * e_sector
+            let etx = rad_d * std.f32.cos(e_mod) - 0.365
+            let etz = rad_d * std.f32.sin(e_mod)
+            if etx * etx + etz * etz < 0.024 * 0.024 {
+                tone = 0.26 + 0.08 * pi_smoothstep(0.89, 0.94, ax_d_t)
+                bump = 0.55
+                ao = 0.68
+                rough = 0.28
+                metal = 0.92
+            }
+        }
 
         // Subtle warm structural beacon strips only on outer collar lip
         let emis = v3(0.0, 0.0, 0.0)
@@ -455,7 +475,7 @@ pub fn pi_trace_station_lit(
     let denom = ndh * ndh * (a2 - 1.0) + 1.0
     let ggx_d = a2 / pi_max(PI_PI * denom * denom, 1.0e-4)
     let f0 = pi_lerp3(v3(0.04, 0.04, 0.04), base_col, metal)
-    let fres = pi_lerp3(f0, v3(1.0, 1.0, 1.0), std.f32.pow(1.0 - ndv, 5.0))
+    let fres = pi_lerp3(f0, v3(1.0, 1.0, 1.0), std.f32.pow(pi_clamp01(1.0 - ndv), 5.0))
     let spec_k = pi_clamp(ggx_d * 0.36, 0.0, 2.4)
 
     let sun_lit = pi_scale(pi_sun_radiance(), ndl * term_mask * shadow)
@@ -470,10 +490,10 @@ pub fn pi_trace_station_lit(
     let bounce = pi_mul(base_col, pi_scale(planet_bounce_col, p_ndl * ao * 0.65))
 
     // Subtle sunlit-only grazing rim highlight (strictly respects solar hemisphere!)
-    let edge_rim = std.f32.pow(1.0 - ndv, 4.2) * pi_smoothstep(-0.08, 0.35, ndl_geom)
+    let edge_rim = std.f32.pow(pi_clamp01(1.0 - ndv), 4.2) * pi_smoothstep(-0.08, 0.35, ndl_geom)
     let rim_col = pi_scale(v3(0.22, 0.27, 0.35), edge_rim * 0.28)
 
-    // Local emerald dish glow & 8 bright perimeter emitter optic lenses during charge/fire
+    // Local emerald dish glow & 8 focused perimeter emitter optic lenses during charge/fire
     if in_dish && emitter_charge > 0.001 {
         let (du, dv, dn) = pi_dish_frame(axis)
         let rel = pi_sub(p_l, pi_scale(dn, pi_dot(p_l, dn)))
@@ -490,9 +510,13 @@ pub fn pi_trace_station_lit(
             let dx = pi_dot(rel, du) - er * std.f32.cos(ea)
             let dz = pi_dot(rel, dv) - er * std.f32.sin(ea)
             let d2 = dx * dx + dz * dz
-            best_e = pi_max(best_e, std.f32.exp(-d2 * 4800.0))
+            best_e = pi_max(best_e, std.f32.exp(-d2 * 16500.0))
         }
-        emis = pi_add(emis, pi_scale(pi_col_beam_core(), best_e * emitter_charge * 1.15))
+        // Dark-metallic until surge: emerald iris first, incandescent white core only above charge ~0.35
+        let iris_k = pi_smoothstep(0.08, 0.65, emitter_charge)
+        let core_k = pi_smoothstep(0.35, 1.0, emitter_charge)
+        emis = pi_add(emis, pi_scale(pi_col_beam_emerald(), best_e * iris_k * 0.95))
+        emis = pi_add(emis, pi_scale(pi_col_beam_core(), best_e * core_k * core_k * 1.15))
     }
 
     // Lit micro-viewport strips & trench bay lights glow vividly on the shadowed hemisphere

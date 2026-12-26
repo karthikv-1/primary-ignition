@@ -212,7 +212,7 @@ pub fn pi_trace_planet(
             let a2 = rough * rough * rough * rough
             let denom = ndh * ndh * (a2 - 1.0) + 1.0
             let spec_d = a2 / pi_max(PI_PI * denom * denom, 1.0e-4)
-            let fres = 0.025 + 0.975 * std.f32.pow(1.0 - ndv, 5.0)
+            let fres = 0.025 + 0.975 * std.f32.pow(pi_clamp01(1.0 - ndv), 5.0)
             let glint = pi_clamp(spec_d * fres * 0.65, 0.0, 4.5) * (1.0 - cloud_d * 0.85) * ndl_term * cloud_sh
             lit = pi_add(lit, pi_scale(pi_sun_radiance(), glint))
         }
@@ -233,7 +233,7 @@ pub fn pi_trace_planet(
         surf_col = pi_lerp3(lit, cloud_tw, cloud_d * 0.84)
 
         // Subtle aerial perspective blue haze over sunlit hemisphere at grazing viewing angles
-        let haze = std.f32.pow(1.0 - ndv, 3.4) * pi_smoothstep(-0.08, 0.25, ndl_geom)
+        let haze = std.f32.pow(pi_clamp01(1.0 - ndv), 3.4) * pi_smoothstep(-0.08, 0.25, ndl_geom)
         surf_col = pi_lerp3(surf_col, pi_scale(pi_col_rayleigh(), 0.45), haze * 0.30)
 
         // Violent grounded plasma impact, underlit clouds, fiery shockwave ring & magma fractures
