@@ -1,0 +1,260 @@
+/// Primary Ignition — Shot 06c: Forced-Perspective Pre-Ignition Hold (Act II).
+/// STRICT Scale & Distance Rule: Camera sits close behind the massive dark green-rimmed battle
+/// station filling the left foreground, looking far across empty star-studded space at the
+/// SMALL, distant blue planet (~15% frame height) directly in its sights (NEVER side-by-side!).
+/// Subtle continuous dolly creep right through the final 12f vacuum silence window
+/// (PI_SILENCE_START_FRAME..PI_SILENCE_END_FRAME, f2124..f2135) into Shot 07.
+namespace bloodshot
+
+priv fn s06c_camera(global_frame: u64) -> (V3, V3, V3, V3, f32, f32) {
+    let (f0, f1) = pi_shot_span(.Shot06cPreIgnitionHold)
+    let span = pi_max(1.0, (f1 - f0).to_f32())
+    let u = (global_frame.to_f32() - f0.to_f32()) / span
+
+    // Dish aim line points strictly straight toward the small distant blue planet
+    let aim_dir = pi_unit(v3(0.50, 0.03, -0.87))
+    let r_aim = pi_unit(pi_cross(aim_dir, v3(0.0, 1.0, 0.0)))
+
+    // Massive foreground battle station at origin; tiny distant planet 26 radii away (~15.3% frame height)
+    let station_c = v3(0.0, 0.0, 0.0)
+    let planet_c = pi_scale(aim_dir, 26.0)
+
+    // Continuous subtle live dolly creep right through the 500ms vacuum silence window (NO dead stop!)
+    // Slightly elevated rear-quarter vantage curves gracefully above the equatorial trench with darker left flank.
+    let dolly = u * 0.26
+    let eye = pi_add(
+        pi_add(pi_scale(aim_dir, -2.05 + dolly), pi_scale(r_aim, 1.62)),
+        v3(0.0, 0.34 - 0.02 * u, 0.0)
+    )
+    let target = pi_add(pi_scale(aim_dir, 26.0), pi_scale(r_aim, -6.2))
+    let fov_y_deg: f32 = 38.0
+    (eye, target, aim_dir, planet_c, fov_y_deg, u)
+}
+
+priv fn s06c_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let t_s = pi_frame_to_s(global_frame).to_f32()
+
+    let (eye, target, aim_dir, planet_c, fov_y_deg, u) = s06c_camera(global_frame)
+    let (right, up, fwd) = pi_camera_basis(eye, target, v3(0.0, 1.0, 0.0))
+
+    let station_c = v3(0.0, 0.0, 0.0)
+    let station_r: f32 = PI_STATION_RADIUS
+    let planet_r: f32 = 1.44
+    let impact_dir = pi_scale(aim_dir, -1.0)
+
+    // Dish charges razor-taut right up to silence window, holding glowing green rim edge into Shot 07
+    let emitter_charge = pi_lerp(0.84, 1.0, pi_clamp01(u / 0.85))
+    let is_silence = global_frame >= PI_SILENCE_START_FRAME
+    let rim_pulse: f32 = if is_silence {
+        1.0
+    } else {
+        0.96 + 0.04 * std.f32.sin(t_s * 18.0)
+    }
+
+    // Subtle cool blue planet-shine on the station's distant-facing hull + faint emerald dish edge bounce
+    let planet_bounce_dir = aim_dir
+    let planet_bounce_col = pi_add(
+        v3(0.006, 0.014, 0.028),
+        pi_scale(pi_col_beam_emerald(), 0.014 * emitter_charge * rim_pulse)
+    )
+
+    // World-space pre-ignition emerald glow bleeding strictly into empty space past the dark right silhouette
+    let rim_glow_pt = pi_add(station_c, pi_scale(aim_dir, station_r * 1.12))
+    let focus_pt = pi_dish_focus_point(station_c, station_r, aim_dir)
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+
+            let col = pi_starfield(rd)
+            let t_occ: f32 = 1.0e9
+
+            // Small distant sunlit blue-and-white terrestrial planet (NO fracture/beam yet!)
+            let (p_hit, p_t, p_col) = pi_trace_planet(
+                eye, rd, planet_c, planet_r, t_s, impact_dir, 0.0, 0.0
+            )
+            if p_hit {
+                col = p_col
+                t_occ = p_t
+            } else {
+                col = pi_add(col, p_col)
+            }
+
+            // Massive dark green-rimmed battle station dominating the left foreground
+            let (s_hit, s_t, s_col) = pi_trace_station_lit(
+                eye, rd, station_c, station_r, aim_dir, emitter_charge,
+                planet_bounce_dir, planet_bounce_col
+            )
+            // Solid inner core guard prevents grazing equatorial trench rays (that exhaust SDF steps)
+            // from leaking starfield or emerald space bleed straight through the solid megastructure.
+            let (core_hit, core_t, _core_t1) = pi_ray_sphere(eye, rd, station_c, station_r * 0.945)
+            let hit_core = core_hit && core_t > 0.0
+            if s_hit && s_t < t_occ {
+                // Crisp razor-thin green rim bleeding along the curved forward silhouette facing the planet
+                let p_hit_s = pi_add(eye, pi_scale(rd, s_t))
+                let n_s = pi_unit(pi_sub(p_hit_s, station_c))
+                let ndv = pi_clamp(pi_dot(n_s, pi_scale(rd, -1.0)), 0.001, 1.0)
+                let aim_face = pi_smoothstep(-0.10, 0.72, pi_dot(n_s, aim_dir))
+                let trench_mask = pi_smoothstep(0.030, 0.068, pi_abs(p_hit_s.y))
+                let green_rim = std.f32.pow(pi_clamp01(1.0 - ndv), 4.4) * aim_face * trench_mask * emitter_charge * rim_pulse
+                col = pi_add(pi_scale(s_col, 0.58), pi_scale(pi_col_beam_emerald(), green_rim * 0.78))
+                t_occ = s_t
+            } else if hit_core && core_t < t_occ {
+                col = pi_mul(pi_col_hull_dark(), pi_scale(pi_space_fill(), 1.2))
+                t_occ = core_t
+            }
+
+            // Tight emerald atmospheric bleed strictly in empty space (!s_hit && !hit_core)
+            if !s_hit && !hit_core {
+                let ro_c = pi_sub(rim_glow_pt, eye)
+                let tr = pi_dot(ro_c, rd)
+                if tr > 0.0 && tr < t_occ {
+                    let d_rim = pi_len(pi_sub(pi_add(eye, pi_scale(rd, tr)), rim_glow_pt))
+                    let bleed = std.f32.exp(-d_rim * d_rim * 5.6) * (0.024 + 0.042 * emitter_charge) * rim_pulse
+                    col = pi_add(col, pi_scale(pi_col_beam_emerald(), bleed))
+                }
+                let fo = pi_sub(focus_pt, eye)
+                let tf = pi_dot(fo, rd)
+                if tf > 0.0 && tf < t_occ {
+                    let d_f = pi_len(pi_sub(pi_add(eye, pi_scale(rd, tf)), focus_pt))
+                    let spark = std.f32.exp(-d_f * d_f * 950.0) * (0.35 + 0.95 * emitter_charge) * rim_pulse
+                    let aura = std.f32.exp(-d_f * 16.0) * 0.09 * emitter_charge * rim_pulse
+                    col = pi_add(col, pi_add(pi_scale(pi_col_beam_core(), spark), pi_scale(pi_col_beam_emerald(), aura)))
+                }
+            }
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s06c_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s06c_pad4(f: u64) -> str {
+    if f < 10u64 { "000${f}" }
+    else if f < 100u64 { "00${f}" }
+    else if f < 1000u64 { "0${f}" }
+    else { "${f}" }
+}
+
+priv fn s06c_hero_frame() -> u64 {
+    // Signature frame just inside the vacuum silence window (f2128: breathless pre-ignition tension!)
+    PI_SILENCE_START_FRAME + 4u64
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        s06c_run()
+    }
+}
+
+priv fn s06c_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let (shot_f0, shot_f1) = pi_shot_span(.Shot06cPreIgnitionHold)
+    let hero_f = s06c_hero_frame()
+
+    let mode_hero = false
+    let mode_seq = false
+    let frame_f = hero_f
+    let start_f = shot_f0
+    let end_f = shot_f1
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_06c.png"
+    let out_dir: str = "target/frames/shot_06c"
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            frame_f = s06c_parse_u64_or(args[i + 1u64], hero_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_seq = true
+            start_f = s06c_parse_u64_or(args[i + 1u64], shot_f0)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_seq = true
+            end_f = s06c_parse_u64_or(args[i + 1u64], shot_f1)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s06c_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s06c_parse_u64_or(args[i + 1u64], PI_WIDTH.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s06c_parse_u64_or(args[i + 1u64], PI_HEIGHT.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_seq {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let p = "${out_dir}/frame_${s06c_pad4(f)}.png"
+                let dt = s06c_render_frame(f, w, h, p)?
+                std.sys.Stdio.write_out("shot_06c: f${f} -> $p (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let rf = if mode_hero { hero_f } else { frame_f }
+            let rw = if mode_hero { PI_WIDTH } else { w }
+            let rh = if mode_hero { PI_HEIGHT } else { h }
+            let dt = s06c_render_frame(rf, rw, rh, out_path)?
+            std.sys.Stdio.write_out("shot_06c: f${rf} -> $out_path (${rw}x${rh}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_06c error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_06c io error")
+            1u8
+        }
+    }
+}

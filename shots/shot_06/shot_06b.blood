@@ -1,0 +1,249 @@
+/// Primary Ignition — Shot 06b: Emitter Tower Macro Spool (Act II).
+/// Macro close-up of dark-metallic perimeter emitter tower #3 igniting blinding emerald across
+/// gunmetal dish plating as emitter_charge ramps aggressively into pre-ignition surge.
+/// Includes crisp ionized plasma flare, subtle anamorphic streak, and short pre-fire arc wisps.
+namespace bloodshot
+
+priv fn s06b_streak(ro: V3, rd: V3, pt: V3, cam_right: V3, scale_r: f32, tint: V3, inten: f32, t_occ: f32) -> V3 {
+    let po = pi_sub(pt, ro)
+    let tp = pi_dot(po, rd)
+    if tp <= 0.0 || tp > t_occ { return v3(0.0, 0.0, 0.0) }
+    let delta = pi_sub(pi_add(ro, pi_scale(rd, tp)), pt)
+    let dx = pi_abs(pi_dot(delta, cam_right)) / pi_max(scale_r * 13.0, 1.0e-4)
+    let up_delta = pi_sub(delta, pi_scale(cam_right, pi_dot(delta, cam_right)))
+    let dy = pi_len(up_delta) / pi_max(scale_r * 0.25, 1.0e-4)
+    if dy > 4.5 || dx > 4.0 { return v3(0.0, 0.0, 0.0) }
+    pi_scale(tint, std.f32.exp(-dy * dy * 1.65) * std.f32.exp(-dx * 1.85) * inten)
+}
+
+priv fn s06b_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let (f0, f1) = pi_shot_span(.Shot06bEmitterSpool)
+    let span = pi_max(1.0, (f1 - f0).to_f32())
+    let u = (global_frame.to_f32() - f0.to_f32()) / span
+    let t_s = pi_frame_to_s(global_frame).to_f32()
+
+    let center = v3(0.0, 0.0, 0.0)
+    let radius: f32 = PI_STATION_RADIUS
+    let axis = pi_dish_axis()
+    let (du, dv, dn) = pi_dish_frame(axis)
+
+    // Hero shadowed-terminator emitter tower #3 (stark dark gunmetal contrast vs blinding emerald)
+    let em_idx: i32 = 3
+    let em_pos = pi_emitter_pos(center, radius, axis, em_idx)
+    let em_ang = em_idx.to_f32() * (PI_TAU / 8.0) + (PI_PI / 8.0)
+    let radial = pi_add(pi_scale(du, std.f32.cos(em_ang)), pi_scale(dv, std.f32.sin(em_ang)))
+    let tangent = pi_cross(dn, radial)
+
+    // Macro sweeping dolly closer & arcing across tower flank (NO dead stop at f1872 or f2039!)
+    // Pulled back slightly so the sharp dark-metallic tapered pylon dominates against dark space & stepped rings.
+    let eye = pi_add(
+        em_pos,
+        pi_add(
+            pi_add(pi_scale(radial, pi_lerp(-0.26, -0.17, u)), pi_scale(tangent, pi_lerp(-0.18, 0.12, u))),
+            pi_scale(dn, pi_lerp(0.072, 0.105, u))
+        )
+    )
+    let target = pi_add(em_pos, pi_add(pi_scale(dn, 0.015), pi_scale(radial, 0.015)))
+    let (right, up, fwd) = pi_camera_basis(eye, target, dn)
+    let fov_y_deg: f32 = pi_lerp(36.0, 32.0, u)
+
+    // Aggressive smooth surge ramp (monotonic + gentle high-freq plasma hum, WCAG 2.3.1 safe!)
+    let surge = pi_clamp01(u)
+    let emitter_charge = pi_lerp(0.22, 0.99, surge * surge * (0.45 + 0.55 * surge))
+    let hum = 0.95 + 0.05 * std.f32.sin(t_s * 26.0)
+    let flare_k = pi_smoothstep(0.18, 0.96, emitter_charge) * hum
+    let em_tip = pi_add(em_pos, pi_scale(dn, 0.022))
+
+    // Short crackling pre-fire arc tendrils hugging the armored emitter collar (not main beam yet!)
+    let focus_dir = pi_unit(pi_sub(pi_dish_focus_point(center, radius, axis), em_tip))
+    let arc_end = pi_add(em_tip, pi_scale(focus_dir, 0.020 + 0.12 * flare_k * flare_k))
+
+    // Keep ambient directional wash tiny so gunmetal plating stays deep, oily dark steel (zero sage wash!)
+    let em_bounce_col = pi_scale(pi_col_beam_emerald(), 0.001 + 0.006 * flare_k * flare_k)
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+
+            let (hit, t_hit, st_col) = pi_trace_station_lit(
+                eye, rd, center, radius, axis, emitter_charge,
+                pi_scale(dn, 1.0), em_bounce_col
+            )
+            let col = if hit {
+                // Deep dark gunmetal contrast + sharp local inverse-square emerald bounce strictly near em_tip!
+                let p_hit = pi_add(eye, pi_scale(rd, t_hit))
+                let d_em = pi_len(pi_sub(p_hit, em_tip))
+                let tip_fall = std.f32.exp(-d_em * 34.0) * flare_k
+                let rim_col = pi_scale(pi_col_beam_emerald(), tip_fall * 0.28)
+                let base_dark = pi_scale(st_col, 0.42)
+                pi_add(base_dark, rim_col)
+            } else {
+                pi_starfield(rd)
+            }
+            let t_occ = if hit { t_hit + 0.025 } else { 1.0e9 }
+
+            // Razor-tight blinding emerald-white plasma iris bloom centered right on emitter #3 lens tip
+            let ao = pi_sub(em_tip, eye)
+            let te = pi_dot(ao, rd)
+            if te > 0.0 && te < t_occ {
+                let d_tip = pi_len(pi_sub(pi_add(eye, pi_scale(rd, te)), em_tip))
+                let rn = d_tip / pi_max(0.0056 + 0.0030 * flare_k, 1.0e-4)
+                if rn < 6.5 {
+                    let core = std.f32.exp(-rn * rn * 5.2) * (0.45 + 2.15 * flare_k * flare_k)
+                    let corona = std.f32.exp(-rn * 1.95) * (0.14 + 0.65 * flare_k)
+                    let iris_col = pi_add(
+                        pi_scale(pi_col_beam_core(), core),
+                        pi_scale(pi_col_beam_emerald(), corona)
+                    )
+                    col = pi_add(col, iris_col)
+                }
+
+                // Crisp razor-thin horizontal anamorphic lens streak as emitter surges past mid-charge
+                let streak_k = pi_smoothstep(0.32, 0.98, emitter_charge)
+                if streak_k > 0.005 {
+                    let fl = s06b_streak(eye, rd, em_tip, right, 0.015, v3(0.38, 2.35, 1.18), streak_k * 0.98 * hum, t_occ)
+                    col = pi_add(col, fl)
+                }
+            }
+
+            // Razor-tight pre-fire ionization tongue climbing off emitter tip toward focal axis
+            if flare_k > 0.25 {
+                let tongue = pi_beam_segment(eye, rd, em_tip, arc_end, 0.0020, (flare_k - 0.25) * 0.95, t_s, t_occ)
+                col = pi_add(col, tongue)
+            }
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s06b_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s06b_pad4(f: u64) -> str {
+    if f < 10u64 { "000${f}" }
+    else if f < 100u64 { "00${f}" }
+    else if f < 1000u64 { "0${f}" }
+    else { "${f}" }
+}
+
+priv fn s06b_hero_frame() -> u64 {
+    let (f0, f1) = pi_shot_span(.Shot06bEmitterSpool)
+    f0 + ((f1 - f0) * 80u64) / 100u64
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        s06b_run()
+    }
+}
+
+priv fn s06b_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let (shot_f0, shot_f1) = pi_shot_span(.Shot06bEmitterSpool)
+    let hero_f = s06b_hero_frame()
+
+    let mode_hero = false
+    let mode_seq = false
+    let frame_f = hero_f
+    let start_f = shot_f0
+    let end_f = shot_f1
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_06b.png"
+    let out_dir: str = "target/frames/shot_06b"
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            frame_f = s06b_parse_u64_or(args[i + 1u64], hero_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_seq = true
+            start_f = s06b_parse_u64_or(args[i + 1u64], shot_f0)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_seq = true
+            end_f = s06b_parse_u64_or(args[i + 1u64], shot_f1)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s06b_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s06b_parse_u64_or(args[i + 1u64], PI_WIDTH.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s06b_parse_u64_or(args[i + 1u64], PI_HEIGHT.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_seq {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let p = "${out_dir}/frame_${s06b_pad4(f)}.png"
+                let dt = s06b_render_frame(f, w, h, p)?
+                std.sys.Stdio.write_out("shot_06b: f${f} -> $p (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let rf = if mode_hero { hero_f } else { frame_f }
+            let rw = if mode_hero { PI_WIDTH } else { w }
+            let rh = if mode_hero { PI_HEIGHT } else { h }
+            let dt = s06b_render_frame(rf, rw, rh, out_path)?
+            std.sys.Stdio.write_out("shot_06b: f${rf} -> $out_path (${rw}x${rh}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_06b error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_06b io error")
+            1u8
+        }
+    }
+}

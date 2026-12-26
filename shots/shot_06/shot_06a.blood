@@ -1,0 +1,412 @@
+/// Primary Ignition — Shot 06a: Vector Wireframe Targeting Lock (Act II).
+/// ONLY shot allowed to have crisp 1977-style retro vector graphics (`pi_col_vector_green()`,
+/// `pi_col_vector_amber()`). Concentric crosshairs, corner lock brackets, gimbal ticks, and
+/// minimal 7-segment numeric range readout lock onto a rotating 3D wireframe planet. Zero humans.
+namespace bloodshot
+
+/// Minimum distance from 2D point `(px, py)` to line segment `(ax, ay) -> (bx, by)`.
+priv fn s06a_seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax
+    let aby = by - ay
+    let apx = px - ax
+    let apy = py - ay
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 1.0e-8 {
+        return std.f32.sqrt(apx * apx + apy * apy)
+    }
+    let t = pi_clamp01((apx * abx + apy * aby) / ab2)
+    let dx = px - (ax + abx * t)
+    let dy = py - (ay + aby * t)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// Crisp anti-aliased phosphor vector line intensity (sharp bright core + tight CRT glow).
+priv fn s06a_line_glow(d: f32, half_w: f32) -> f32 {
+    let core = std.f32.exp(-(d * d) / pi_max(half_w * half_w, 1.0e-7))
+    let halo = std.f32.exp(-d / pi_max(half_w * 3.8, 1.0e-4)) * 0.24
+    core + halo
+}
+
+/// Evaluates one 7-segment vector digit (`0..9`) inside box `(x0, y0, dw, dh)`.
+priv fn s06a_digit_7seg(px: f32, py: f32, digit: i32, x0: f32, y0: f32, dw: f32, dh: f32, lw: f32) -> f32 {
+    if px < x0 - lw * 4.0 || px > x0 + dw + lw * 4.0 || py < y0 - lw * 4.0 || py > y0 + dh + lw * 4.0 {
+        return 0.0
+    }
+    let m = digit % 10
+    let a = m == 0 || m == 2 || m == 3 || m == 5 || m == 6 || m == 7 || m == 8 || m == 9
+    let b = m == 0 || m == 1 || m == 2 || m == 3 || m == 4 || m == 7 || m == 8 || m == 9
+    let c = m == 0 || m == 1 || m == 3 || m == 4 || m == 5 || m == 6 || m == 7 || m == 8 || m == 9
+    let d_on = m == 0 || m == 2 || m == 3 || m == 5 || m == 6 || m == 8 || m == 9
+    let e = m == 0 || m == 2 || m == 6 || m == 8
+    let f = m == 0 || m == 4 || m == 5 || m == 6 || m == 8 || m == 9
+    let g = m == 2 || m == 3 || m == 4 || m == 5 || m == 6 || m == 8 || m == 9
+
+    let ym = y0 + dh * 0.5
+    let y1 = y0 + dh
+    let x1 = x0 + dw
+    let min_d: f32 = 1.0e4
+    if a { min_d = pi_min(min_d, s06a_seg_dist(px, py, x0, y1, x1, y1)) }
+    if b { min_d = pi_min(min_d, s06a_seg_dist(px, py, x1, ym, x1, y1)) }
+    if c { min_d = pi_min(min_d, s06a_seg_dist(px, py, x1, y0, x1, ym)) }
+    if d_on { min_d = pi_min(min_d, s06a_seg_dist(px, py, x0, y0, x1, y0)) }
+    if e { min_d = pi_min(min_d, s06a_seg_dist(px, py, x0, y0, x0, ym)) }
+    if f { min_d = pi_min(min_d, s06a_seg_dist(px, py, x0, ym, x0, y1)) }
+    if g { min_d = pi_min(min_d, s06a_seg_dist(px, py, x0, ym, x1, ym)) }
+    s06a_line_glow(min_d, lw)
+}
+
+/// Evaluates analytic 3D wireframe latitude/longitude sphere projection with subtle axial tilt.
+priv fn s06a_planet_wire(sx: f32, sy: f32, rad: f32, rot_y: f32, lw: f32) -> f32 {
+    let r = std.f32.sqrt(sx * sx + sy * sy)
+    // Outer silhouette circle always crisp
+    let g = s06a_line_glow(pi_abs(r - rad), lw * 1.15)
+    if r > rad + lw * 6.0 { return g }
+
+    // Orthographic normal on visible hemisphere
+    let nx = sx / pi_max(rad, 1.0e-4)
+    let ny = sy / pi_max(rad, 1.0e-4)
+    let nz2 = 1.0 - (nx * nx + ny * ny)
+    if nz2 <= 0.0 { return g }
+    let nz = std.f32.sqrt(nz2)
+
+    // Slight axial tilt for 1977 tactical radar globe readability
+    let tilt: f32 = 0.28
+    let ct = std.f32.cos(tilt)
+    let st = std.f32.sin(tilt)
+    let ty = ny * ct - nz * st
+    let tz = ny * st + nz * ct
+    let tx = nx
+
+    // Rotate around tilted planetary axis
+    let cr = std.f32.cos(rot_y)
+    let sr = std.f32.sin(rot_y)
+    let px = tx * cr + tz * sr
+    let pz = -tx * sr + tz * cr
+
+    // Latitude parallels (6 spaced bands)
+    let lat = std.f32.atan2(ty, std.f32.sqrt(px * px + pz * pz))
+    let lat_cell = (lat + PI_PI * 0.5) / PI_PI * 8.0
+    let lat_dist = pi_abs((lat_cell - std.f32.floor(lat_cell + 0.5))) * (PI_PI / 8.0) * rad
+    // Slightly thinner back-of-curve compensation using nz
+    let lat_g = s06a_line_glow(lat_dist, lw * 0.72) * (0.45 + 0.55 * nz)
+
+    // Longitude meridians (12 spaced slices)
+    let lon = std.f32.atan2(pz, px)
+    let lon_cell = (lon + PI_PI) / PI_TAU * 12.0
+    let pole_scale = pi_max(0.18, std.f32.sqrt(px * px + pz * pz))
+    let lon_dist = pi_abs((lon_cell - std.f32.floor(lon_cell + 0.5))) * (PI_TAU / 12.0) * rad * pole_scale
+    let lon_g = s06a_line_glow(lon_dist, lw * 0.70) * (0.42 + 0.58 * nz)
+
+    // Crisp equatorial accent line + terminator arc hint matched to pi_sun_dir()
+    let eq_g = s06a_line_glow(pi_abs(ty) * rad, lw * 0.95) * 0.85
+    let sun = pi_sun_dir()
+    let term_d = pi_abs(pi_dot(v3(nx, ny, nz), sun)) * rad
+    let term_g = s06a_line_glow(term_d, lw * 0.65) * 0.55
+
+    pi_max(g, pi_max(pi_max(lat_g, lon_g), pi_max(eq_g, term_g)))
+}
+
+priv fn s06a_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let (f0, f1) = pi_shot_span(.Shot06aVectorLock)
+    let span = pi_max(1.0, (f1 - f0).to_f32())
+    let u = (global_frame.to_f32() - f0.to_f32()) / span
+
+    // Continuous subtle zoom creep & steady wireframe globe spin (NO dead stop!)
+    let zoom = pi_lerp(0.86, 1.18, u)
+    let planet_rad = 0.36 * zoom
+    let rot_y = 0.45 + u * 1.15
+
+    // Target lock snaps at u = 0.72 (smooth single amber shift — WCAG 2.3.1 safe, no strobe!)
+    let lock_t = pi_smoothstep(0.68, 0.75, u)
+    let lock_pulse: f32 = if u > 0.72 {
+        1.0 + 0.28 * std.f32.exp(-(u - 0.72) * 14.0)
+    } else {
+        1.0
+    }
+    let green = pi_col_vector_green()
+    let amber = pi_col_vector_amber()
+
+    // Offset target slightly off-center at start, drifting smoothly to dead-center lock by u=0.70
+    let converge = pi_clamp01(u / 0.70)
+    let off_x = (1.0 - converge) * (1.0 - converge) * 0.14
+    let off_y = (1.0 - converge) * (1.0 - converge) * -0.06
+
+    // Corner lock brackets sweep steadily inward onto the planet wireframe and keep creeping tighter
+    let brk_r = pi_lerp(0.92, 0.43, pi_clamp01(u / 0.72)) * zoom - pi_max(0.0, u - 0.72) * 0.05
+    let brk_len = 0.12 * zoom
+
+    // Expanding single ping ring triggered right at lock
+    let ping_r = planet_rad + pi_max(0.0, u - 0.72) * 2.4
+    let ping_a: f32 = if u > 0.72 { std.f32.exp(-(u - 0.72) * 6.5) * 0.65 } else { 0.0 }
+
+    // Range countdown digits (pure numeric 7-segment display — zero text/dialogue/humans!)
+    let range_val = ((1.0 - pi_clamp01(u / 0.78)) * 4280.0).to_i32()
+    if range_val < 0 { range_val = 0 }
+    let d3 = (range_val / 1000) % 10
+    let d2 = (range_val / 100) % 10
+    let d1 = (range_val / 10) % 10
+    let d0 = range_val % 10
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let aspect = wf / hf
+    let lw = 0.0042
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        let v_raw = (py + 0.5) / hf * 2.0 - 1.0
+        for x in 0..wu {
+            let px = x.to_f32()
+            let u_raw = (px + 0.5) / wf * 2.0 - 1.0
+
+            // Subtle 1977 CRT phosphor curvature (clean, crisp edges)
+            let cr2 = (u_raw * u_raw + v_raw * v_raw)
+            let dist_k = 1.0 + 0.032 * cr2
+            let sx = u_raw * aspect * dist_k
+            let sy = -v_raw * dist_k
+
+            // Deep obsidian phosphor CRT glass base + whisper horizontal scanlines
+            let scan = 0.90 + 0.10 * std.f32.sin(py * PI_PI)
+            let bg_fall = std.f32.exp(-cr2 * 0.65)
+            let col = v3(0.003 * bg_fall, 0.011 * bg_fall, 0.007 * bg_fall)
+
+            // Faint polar range grid & outer CRT bezel frame
+            let r_c = std.f32.sqrt(sx * sx + sy * sy)
+            let grid_ring1 = s06a_line_glow(pi_abs(r_c - 0.58 * zoom), lw * 0.45) * 0.18
+            let grid_ring2 = s06a_line_glow(pi_abs(r_c - 0.96 * zoom), lw * 0.45) * 0.14
+            let grid_ring3 = s06a_line_glow(pi_abs(r_c - 1.38 * zoom), lw * 0.45) * 0.10
+            let outer_h = s06a_line_glow(pi_abs(sy), lw * 0.35) * 0.12
+            let outer_v = s06a_line_glow(pi_abs(sx), lw * 0.35) * 0.12
+            let grid_sum = grid_ring1 + grid_ring2 + grid_ring3 + outer_h + outer_v
+
+            // Subtle outer technical monitor border
+            let border_x = pi_abs(pi_abs(sx) - (aspect * 0.93))
+            let border_y = pi_abs(pi_abs(sy) - 0.90)
+            let border_g: f32 = 0.0
+            if pi_abs(sx) <= aspect * 0.935 && pi_abs(sy) <= 0.905 {
+                border_g = s06a_line_glow(pi_min(border_x, border_y), lw * 0.55) * 0.28
+            }
+            col = pi_add(col, pi_scale(green, grid_sum + border_g))
+
+            // 1. Rotating 3D wireframe planet centered slightly off-axis until lock
+            let px_c = sx - off_x
+            let py_c = sy - off_y
+            let planet_g = s06a_planet_wire(px_c, py_c, planet_rad, rot_y, lw * 0.92)
+            col = pi_add(col, pi_scale(green, planet_g * 0.92))
+
+            // 2. Rotating concentric targeting gimbal ring with tick marks
+            let ring_r = pi_lerp(0.68, 0.47, converge) * zoom - pi_max(0.0, u - 0.70) * 0.04
+            let ang_p = std.f32.atan2(sy, sx) + u * 0.85
+            let dash_f = (ang_p + PI_PI) / PI_TAU * 24.0
+            let dash_m = pi_smoothstep(0.28, 0.36, dash_f - std.f32.floor(dash_f))
+            let gimbal_g = s06a_line_glow(pi_abs(r_c - ring_r), lw * 0.72) * dash_m
+            // 12 radial range ticks around outer reticle ring
+            let tick_f = (ang_p + PI_PI) / PI_TAU * 12.0
+            let tick_a = pi_abs(tick_f - std.f32.floor(tick_f + 0.5)) * (PI_TAU / 12.0) * r_c
+            let tick_g: f32 = if r_c > ring_r + 0.01 && r_c < ring_r + 0.085 {
+                s06a_line_glow(tick_a, lw * 0.65)
+            } else {
+                0.0
+            }
+            let gimbal_col = pi_lerp3(green, amber, lock_t * 0.65)
+            col = pi_add(col, pi_scale(gimbal_col, (gimbal_g * 0.75 + tick_g * 0.65) * lock_pulse))
+
+            // 3. Sliding center crosshairs & vernier inner diamond
+            let ch_col = pi_lerp3(green, amber, lock_t)
+            let ch_h = if pi_abs(sx) > 0.055 && pi_abs(sx) < 0.88 {
+                s06a_line_glow(pi_abs(sy), lw * 0.65)
+            } else { 0.0 }
+            let ch_v = if pi_abs(sy) > 0.055 && pi_abs(sy) < 0.80 {
+                s06a_line_glow(pi_abs(sx), lw * 0.65)
+            } else { 0.0 }
+            // Small precision inner diamond snapping right over target equator
+            let diam_r = pi_lerp(0.16, 0.052, converge) * zoom
+            let diam_d = pi_abs((pi_abs(sx) + pi_abs(sy)) - diam_r) * 0.7071
+            let diam_g = s06a_line_glow(diam_d, lw * 0.90)
+            // Center focal pinpoint
+            let dot_g = std.f32.exp(-r_c * r_c / (lw * lw * 3.8)) * (0.45 + 1.15 * lock_t)
+            col = pi_add(col, pi_scale(ch_col, (ch_h * 0.58 + ch_v * 0.58 + diam_g * 0.95 + dot_g) * lock_pulse))
+
+            // 4. Four sweeping corner lock brackets closing onto the planet
+            let ax = pi_abs(sx)
+            let ay = pi_abs(sy)
+            let d_bx = s06a_seg_dist(ax, ay, brk_r, brk_r, brk_r - brk_len, brk_r)
+            let d_by = s06a_seg_dist(ax, ay, brk_r, brk_r, brk_r, brk_r - brk_len)
+            let brk_g = s06a_line_glow(pi_min(d_bx, d_by), lw * 1.15)
+            col = pi_add(col, pi_scale(pi_lerp3(green, amber, lock_t * 0.92), brk_g * 1.12 * lock_pulse))
+
+            // 5. Left & right vertical vector telemetry alignment bars (converging symmetrically)
+            if pi_abs(sy) < 0.66 && ax > 1.38 && ax < 1.88 {
+                let bar_y = (sy + 0.66) / 1.32 * 18.0
+                let bar_i = std.f32.floor(bar_y)
+                let bar_f = bar_y - bar_i
+                let bar_mid = 1.0 - pi_abs(sy) / 0.66
+                let active = bar_mid <= (0.28 + 0.72 * converge)
+                if bar_f > 0.25 && bar_f < 0.75 && ax > 1.48 && ax < (1.58 + 0.22 * bar_mid) {
+                    let b_col = if active { pi_lerp3(green, amber, lock_t * 0.55) } else { green }
+                    let b_inten: f32 = if active { 0.62 } else { 0.14 }
+                    col = pi_add(col, pi_scale(b_col, b_inten))
+                }
+            }
+
+            // 6. Expanding single lock confirmation ring
+            if ping_a > 0.005 {
+                let ping_g = s06a_line_glow(pi_abs(r_c - ping_r), lw * 1.05) * ping_a
+                col = pi_add(col, pi_scale(amber, ping_g * 1.15))
+            }
+
+            // 7. Crisp minimal 7-segment numeric range readout (lower-right inside bezel)
+            let dw: f32 = 0.056
+            let dh: f32 = 0.105
+            let gap_d: f32 = 0.022
+            let rx0: f32 = 1.48
+            let ry0: f32 = -0.78
+            let dig_g = s06a_digit_7seg(sx, sy, d3, rx0, ry0, dw, dh, lw * 0.85)
+            dig_g = pi_max(dig_g, s06a_digit_7seg(sx, sy, d2, rx0 + (dw + gap_d), ry0, dw, dh, lw * 0.85))
+            dig_g = pi_max(dig_g, s06a_digit_7seg(sx, sy, d1, rx0 + (dw + gap_d) * 2.0, ry0, dw, dh, lw * 0.85))
+            dig_g = pi_max(dig_g, s06a_digit_7seg(sx, sy, d0, rx0 + (dw + gap_d) * 3.0, ry0, dw, dh, lw * 0.85))
+            col = pi_add(col, pi_scale(pi_lerp3(green, amber, lock_t), dig_g * 0.92 * lock_pulse))
+
+            // Subtle lower-left alignment readout ticks matching the right side visually
+            let lx0: f32 = -1.78
+            if sx > lx0 && sx < lx0 + 0.36 && sy > -0.78 && sy < -0.68 {
+                let fill_t = (sx - lx0) / 0.36
+                if fill_t <= converge {
+                    let stripe = pi_smoothstep(0.0, 0.15, (fill_t * 8.0) - std.f32.floor(fill_t * 8.0))
+                    col = pi_add(col, pi_scale(pi_lerp3(green, amber, lock_t), stripe * 0.65))
+                }
+            }
+
+            // Apply vintage CRT scanline modulation
+            col = pi_scale(col, scan)
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s06a_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s06a_pad4(f: u64) -> str {
+    if f < 10u64 { "000${f}" }
+    else if f < 100u64 { "00${f}" }
+    else if f < 1000u64 { "0${f}" }
+    else { "${f}" }
+}
+
+priv fn s06a_hero_frame() -> u64 {
+    let (f0, f1) = pi_shot_span(.Shot06aVectorLock)
+    f0 + ((f1 - f0) * 76u64) / 100u64
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        s06a_run()
+    }
+}
+
+priv fn s06a_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let (shot_f0, shot_f1) = pi_shot_span(.Shot06aVectorLock)
+    let hero_f = s06a_hero_frame()
+
+    let mode_hero = false
+    let mode_seq = false
+    let frame_f = hero_f
+    let start_f = shot_f0
+    let end_f = shot_f1
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_06a.png"
+    let out_dir: str = "target/frames/shot_06a"
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            frame_f = s06a_parse_u64_or(args[i + 1u64], hero_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_seq = true
+            start_f = s06a_parse_u64_or(args[i + 1u64], shot_f0)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_seq = true
+            end_f = s06a_parse_u64_or(args[i + 1u64], shot_f1)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s06a_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s06a_parse_u64_or(args[i + 1u64], PI_WIDTH.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s06a_parse_u64_or(args[i + 1u64], PI_HEIGHT.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_seq {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let p = "${out_dir}/frame_${s06a_pad4(f)}.png"
+                let dt = s06a_render_frame(f, w, h, p)?
+                std.sys.Stdio.write_out("shot_06a: f${f} -> $p (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let rf = if mode_hero { hero_f } else { frame_f }
+            let rw = if mode_hero { PI_WIDTH } else { w }
+            let rh = if mode_hero { PI_HEIGHT } else { h }
+            let dt = s06a_render_frame(rf, rw, rh, out_path)?
+            std.sys.Stdio.write_out("shot_06a: f${rf} -> $out_path (${rw}x${rh}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_06a error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_06a io error")
+            1u8
+        }
+    }
+}

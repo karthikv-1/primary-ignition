@@ -1,0 +1,188 @@
+/// Primary Ignition — Shot 04: Rising Over the Superlaser Dish (Act II).
+/// Monumental crane climb up and over the concave superlaser dish rim revealing stepped
+/// concentric rings, 24 radial ribs, 8 dark-metallic perimeter emitter towers (kept dark
+/// with emitter_charge = 0.0 until surge in 06b/07), and the recessed central focal well.
+/// Preserves continuous L->R / forward glide momentum from Shot 03 (no dead stop).
+namespace bloodshot
+
+priv fn s04_camera(global_frame: u64) -> (V3, V3, f32) {
+    let (f0, f1) = pi_shot_span(.Shot04DishReveal)
+    let span = pi_max(1.0, (f1 - f0).to_f32())
+    let u = (global_frame.to_f32() - f0.to_f32()) / span
+
+    // Pure linear + parabolic arch crane climb (non-zero velocity at BOTH cut boundaries!)
+    // Starts low off the shadowed lower-left hull above the equatorial trench lip,
+    // sweeps L->R and upward over the concave dish rim, and glides onward toward the sunlit right.
+    let e0 = v3(-1.04, 0.04, 1.48)
+    let e1 = v3(0.56, 1.24, 2.34)
+    let arch = 4.0 * u * (1.0 - u)
+    let eye = v3(
+        pi_lerp(e0.x, e1.x, u) - 0.14 * arch,
+        pi_lerp(e0.y, e1.y, u) + 0.14 * arch,
+        pi_lerp(e0.z, e1.z, u) + 0.24 * arch
+    )
+
+    // Gaze glides smoothly across the dish rim toward the deep recessed central focal well
+    let t0 = v3(-0.14, 0.20, 0.26)
+    let t1 = v3(0.14, 0.36, 0.38)
+    let target = v3(
+        pi_lerp(t0.x, t1.x, u),
+        pi_lerp(t0.y, t1.y, u) + 0.04 * arch,
+        pi_lerp(t0.z, t1.z, u)
+    )
+    let fov_y_deg: f32 = 38.0
+    (eye, target, fov_y_deg)
+}
+
+priv fn s04_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let center = v3(0.0, 0.0, 0.0)
+    let radius: f32 = PI_STATION_RADIUS
+    let axis = pi_dish_axis()
+
+    let (eye, target, fov_y_deg) = s04_camera(global_frame)
+    let (right, up, fwd) = pi_camera_basis(eye, target, v3(0.0, 1.0, 0.0))
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    // Keep emitter_charge strictly 0.0 so all 8 perimeter emitter pylons remain dark metallic steel
+    let emitter_charge: f32 = 0.0
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+            let (hit, _t_hit, st_col) = pi_trace_station(eye, rd, center, radius, axis, emitter_charge)
+            let col = if hit { st_col } else { pi_starfield(rd) }
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    // Global-frame-indexed 35mm grain + locked AgX Base Rec.1886 display transform
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s04_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s04_pad4(f: u64) -> str {
+    if f < 10u64 { "000${f}" }
+    else if f < 100u64 { "00${f}" }
+    else if f < 1000u64 { "0${f}" }
+    else { "${f}" }
+}
+
+priv fn s04_hero_frame() -> u64 {
+    let (f0, f1) = pi_shot_span(.Shot04DishReveal)
+    f0 + ((f1 - f0) * 53u64) / 100u64
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        s04_run()
+    }
+}
+
+priv fn s04_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let (shot_f0, shot_f1) = pi_shot_span(.Shot04DishReveal)
+    let hero_f = s04_hero_frame()
+
+    let mode_hero = false
+    let mode_seq = false
+    let frame_f = hero_f
+    let start_f = shot_f0
+    let end_f = shot_f1
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_04.png"
+    let out_dir: str = "target/frames/shot_04"
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            frame_f = s04_parse_u64_or(args[i + 1u64], hero_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_seq = true
+            start_f = s04_parse_u64_or(args[i + 1u64], shot_f0)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_seq = true
+            end_f = s04_parse_u64_or(args[i + 1u64], shot_f1)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s04_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s04_parse_u64_or(args[i + 1u64], PI_WIDTH.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s04_parse_u64_or(args[i + 1u64], PI_HEIGHT.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_seq {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let p = "${out_dir}/frame_${s04_pad4(f)}.png"
+                let dt = s04_render_frame(f, w, h, p)?
+                std.sys.Stdio.write_out("shot_04: f${f} -> $p (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let rf = if mode_hero { hero_f } else { frame_f }
+            let rw = if mode_hero { PI_WIDTH } else { w }
+            let rh = if mode_hero { PI_HEIGHT } else { h }
+            let dt = s04_render_frame(rf, rw, rh, out_path)?
+            std.sys.Stdio.write_out("shot_04: f${rf} -> $out_path (${rw}x${rh}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_04 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_04 io error")
+            1u8
+        }
+    }
+}

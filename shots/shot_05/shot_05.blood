@@ -1,0 +1,457 @@
+/// Primary Ignition — Shot 05: Inside the Ignition Shaft (Act II).
+/// Vertical tilt down a brutalist dark reactor / focusing shaft constructed with procedural SDF
+/// geometry using shared/ hull palette & solar/fill helpers. Heavy armored blast shutters retract,
+/// 6 concentric magnetic collimating rings slam sequentially into axial alignment with damped recoil,
+/// and emerald Cherenkov plasma glow floods upward along the dark gunmetal ribs.
+/// Live camera plunge/tilt motion in AND out (no dead stop).
+namespace bloodshot
+
+priv const S05_SHAFT_R: f32 = 1.18
+priv const S05_SHUTTER_Y: f32 = -1.65
+priv const S05_BOTTOM_Y: f32 = -14.8
+
+/// Ring height down the vertical ignition shaft (`i` in `0..6`).
+priv fn s05_ring_y(i: i32) -> f32 {
+    -3.35 - i.to_f32() * 1.65
+}
+
+/// Inner aperture radius of collimating ring `i` (narrows toward the deep focal bore).
+priv fn s05_ring_inner_r(i: i32) -> f32 {
+    0.72 - i.to_f32() * 0.048
+}
+
+/// Returns `(lock_progress_01, slam_glow_01, offset_x, offset_z)` for collimating ring `i`.
+priv fn s05_ring_state(i: i32, u: f32) -> (f32, f32, f32, f32) {
+    let t_lock = 0.24 + i.to_f32() * 0.092
+    let pre = pi_clamp01((u - (t_lock - 0.11)) / 0.11)
+    // Sharp mechanical snap into dead-center alignment
+    let snap = pre * pre * pre
+    let dt_after = u - t_lock
+    let jolt: f32 = if dt_after > 0.0 {
+        std.f32.exp(-dt_after * 34.0) * std.f32.sin(dt_after * 92.0) * 0.032
+    } else {
+        0.0
+    }
+    let mis = (1.0 - snap)
+    let sign_x: f32 = if (i % 2) == 0 { 1.0 } else { -1.0 }
+    let ox = sign_x * (0.14 * mis + jolt)
+    let oz = (0.06 * mis - jolt * 0.4) * (if (i % 3) == 0 { -1.0 } else { 1.0 })
+    let locked = if dt_after >= 0.0 { 1.0 } else { pre * 0.3 }
+    let flash = if dt_after > 0.0 { 1.0 + 0.65 * std.f32.exp(-dt_after * 12.0) } else { 0.0 }
+    (locked, flash, ox, oz)
+}
+
+/// Blast shutter half-gap opening along ±X as shot progresses (`u` in `[0, 1]`).
+priv fn s05_shutter_open(u: f32) -> f32 {
+    let t = pi_clamp01((u - 0.03) / 0.46)
+    // Heavy hydraulic slide with slight acceleration then crisp latch
+    let eased = t * t * (1.8 - 0.8 * t)
+    0.045 + eased * 0.96
+}
+
+/// Returns `(dist, mat_id)` for the vertical brutalist reactor shaft:
+/// mat_id: 0 = main shaft hull wall/ribs, 1 = blast shutter leaves, 2 = collimating ring, 3 = deep bore lip.
+priv fn s05_shaft_sdf(p: V3, u: f32) -> (f32, i32) {
+    let r = std.f32.sqrt(p.x * p.x + p.z * p.z)
+    let ang = std.f32.atan2(p.z, p.x)
+
+    // Octagonal-faceted main cylindrical bore + 8 massive brutalist vertical buttress ribs
+    let oct_a = ang - std.f32.floor(ang / (PI_TAU / 8.0) + 0.5) * (PI_TAU / 8.0)
+    let r_oct = r * std.f32.cos(oct_a)
+    let d_wall = S05_SHAFT_R - r_oct
+
+    // 8 deep vertical armored pilasters projecting inward
+    let rib_ang_w = pi_abs(oct_a) - 0.085
+    let rib_rad = r - (S05_SHAFT_R - 0.14)
+    let d_rib = pi_max(-rib_rad, rib_ang_w * r)
+    // Recessed horizontal structural deck collars every 1.65 m
+    let tier_y = (p.y + 0.85) - std.f32.floor((p.y + 0.85) / 1.65 + 0.5) * 1.65
+    let d_band = pi_max((S05_SHAFT_R - 0.085) - r, pi_abs(tier_y) - 0.09)
+
+    let best_d = pi_min(d_wall, pi_min(d_rib, d_band))
+    let mat: i32 = 0
+
+    // Heavy armored blast shutters sliding symmetrically apart at y = S05_SHUTTER_Y
+    if p.y > S05_SHUTTER_Y - 0.42 && p.y < S05_SHUTTER_Y + 0.42 {
+        let gap = s05_shutter_open(u)
+        let leaf_h = pi_abs(p.y - S05_SHUTTER_Y) - 0.14
+        // Angled blast-door bevel notch in the center seam
+        let chevron = pi_abs(p.z) * 0.24
+        let leaf_x = gap - (pi_abs(p.x) + chevron)
+        let leaf_z = pi_abs(p.z) - S05_SHAFT_R
+        let d_shutter = pi_max(leaf_h, pi_max(leaf_x, leaf_z))
+        if d_shutter < best_d {
+            best_d = d_shutter
+            mat = 1
+        }
+    }
+
+    // 6 sequential concentric magnetic collimating rings slamming into alignment
+    for i in 0..6 {
+        let ry = s05_ring_y(i.to_i32())
+        let dy = pi_abs(p.y - ry)
+        if dy < 0.52 {
+            let (_locked, _flash, ox, oz) = s05_ring_state(i.to_i32(), u)
+            let dx = p.x - ox
+            let dz = p.z - oz
+            let rr = std.f32.sqrt(dx * dx + dz * dz)
+            let inner_r = s05_ring_inner_r(i.to_i32())
+            let outer_r = S05_SHAFT_R + 0.02
+            let d_in = inner_r - rr
+            let d_out = rr - outer_r
+            let d_v = dy - 0.19
+            // Beveled heavy armor ring cross-section
+            let d_ring = pi_max(d_v, pi_max(d_in, d_out)) + 0.015 * pi_max(0.0, 1.0 - pi_abs(dy - 0.15) * 18.0)
+            if d_ring < best_d {
+                best_d = d_ring
+                mat = 2
+            }
+        }
+    }
+
+    // Deep abyssal throat collar near S05_BOTTOM_Y
+    if p.y < S05_BOTTOM_Y + 1.0 {
+        let d_bot = pi_max(p.y - (S05_BOTTOM_Y + 0.35), 0.34 - r)
+        if d_bot < best_d {
+            best_d = d_bot
+            mat = 3
+        }
+    }
+    (best_d, mat)
+}
+
+priv fn s05_camera(global_frame: u64) -> (V3, V3, f32, f32) {
+    let (f0, f1) = pi_shot_span(.Shot05OrbitalAlign)
+    let span = pi_max(1.0, (f1 - f0).to_f32())
+    let u = (global_frame.to_f32() - f0.to_f32()) / span
+
+    // Live vertical plunge + subtle sweeping arc down into the focusing abyss (NO dead stop!)
+    let eye = v3(
+        0.18 * (1.0 - u * 0.65) + 0.05 * std.f32.sin(u * PI_PI * 1.1),
+        pi_lerp(1.42, -0.78, u),
+        pi_lerp(0.56, 0.24, u)
+    )
+    let target = v3(
+        0.04 * (1.0 - u),
+        pi_lerp(-10.5, -15.5, u),
+        -0.06 * (1.0 - u)
+    )
+    let fov_y_deg: f32 = pi_lerp(56.0, 62.0, u)
+    (eye, target, fov_y_deg, u)
+}
+
+/// Computes volumetric emerald Cherenkov glow rising up the shaft as rings slam into alignment.
+priv fn s05_cherenkov_glow(ro: V3, rd: V3, t_hit: f32, u: f32, t_s: f32) -> V3 {
+    let surge = pi_smoothstep(0.18, 0.96, u)
+    let core_surge = pi_smoothstep(0.45, 1.0, u)
+    let t_max = pi_min(t_hit, 19.0)
+    if t_max <= 0.05 { return v3(0.0, 0.0, 0.0) }
+
+    let acc = v3(0.0, 0.0, 0.0)
+    let steps: i32 = 18
+    let dt = t_max / steps.to_f32()
+    let pulse = 0.94 + 0.06 * std.f32.sin(t_s * 14.0)
+
+    for s in 0..steps {
+        let tm = (s.to_f32() + 0.5) * dt
+        let p = pi_add(ro, pi_scale(rd, tm))
+        if p.y < 1.2 && p.y > S05_BOTTOM_Y - 1.5 {
+            let r2 = p.x * p.x + p.z * p.z
+            let depth01 = pi_clamp01((-p.y) / 14.5)
+            // Tight emerald plasma throat at the bottom flooding upward as rings lock (moody, zero pastel wash!)
+            let reach = pi_lerp(0.62, 0.24, surge)
+            let vertical_env = std.f32.exp(-pi_max(0.0, (1.0 - depth01) - reach) * 6.2)
+            let radial = std.f32.exp(-r2 * pi_lerp(3.2, 6.8, depth01))
+            // Keep shutters partially blocking upward haze until retracted
+            let sh_atten: f32 = if p.y < S05_SHUTTER_Y { 1.0 } else { pi_smoothstep(0.06, 0.52, s05_shutter_open(u)) }
+            let inten = (0.015 + 0.095 * surge) * vertical_env * radial * sh_atten * pulse * dt
+            let col = pi_lerp3(pi_col_beam_halo(), pi_col_beam_emerald(), pi_clamp01(depth01 * 0.90 + surge * 0.22))
+            acc = pi_add(acc, pi_scale(col, inten))
+
+            // Tight incandescent emerald-white focusing spine emerging as later rings lock
+            if core_surge > 0.01 && r2 < 0.06 {
+                let spine = std.f32.exp(-r2 * 190.0) * depth01 * depth01 * core_surge * sh_atten * dt
+                acc = pi_add(acc, pi_scale(pi_col_beam_core(), spine * 0.34))
+            }
+        }
+    }
+    acc
+}
+
+priv fn s05_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let t_s = pi_frame_to_s(global_frame).to_f32()
+    let (eye, target, fov_y_deg, u) = s05_camera(global_frame)
+    let (right, up, fwd) = pi_camera_basis(eye, target, v3(0.0, 0.0, -1.0))
+
+    // Fixed global sun & fill vectors shared across the entire film
+    let sun = pi_sun_dir()
+    let sun_rad = pi_sun_radiance()
+    let fill_d = pi_fill_dir()
+    let space_f = pi_space_fill()
+
+    // Upper overhead skylight slit angle anchored to global solar vector
+    let shaft_key = pi_unit(v3(sun.x * 0.38, -0.90, sun.z * 0.38))
+    let cherenkov_flood = pi_smoothstep(0.20, 0.98, u)
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+
+            let t: f32 = 0.05
+            let hit = false
+            let mat: i32 = 0
+            for _step in 0..64 {
+                if t > 22.0 { break }
+                let p = pi_add(eye, pi_scale(rd, t))
+                if p.y < S05_BOTTOM_Y - 1.5 { break }
+                let (d, m) = s05_shaft_sdf(p, u)
+                if d < 0.0022 {
+                    hit = true
+                    mat = m
+                    break
+                }
+                t = t + pi_max(d * 0.82, 0.004)
+            }
+
+            let col = if !hit {
+                // Deep abyssal emerald furnace glowing below the collimating rings + faint starfield tie
+                let deep = pi_scale(pi_starfield(rd), 0.18)
+                let glow_k = 0.25 + 1.85 * cherenkov_flood
+                pi_add(deep, pi_scale(pi_lerp3(pi_col_beam_emerald(), pi_col_beam_core(), cherenkov_flood * 0.42), glow_k * 0.36))
+            } else {
+                let p = pi_add(eye, pi_scale(rd, t))
+                let eps: f32 = 0.0035
+                let (dx, _) = s05_shaft_sdf(pi_add(p, v3(eps, 0.0, 0.0)), u)
+                let (dy, _) = s05_shaft_sdf(pi_add(p, v3(0.0, eps, 0.0)), u)
+                let (dz, _) = s05_shaft_sdf(pi_add(p, v3(0.0, 0.0, eps)), u)
+                let (d0, _) = s05_shaft_sdf(p, u)
+                let n = pi_unit(v3(dx - d0, dy - d0, dz - d0))
+
+                // Brutalist dark gunmetal plating & hairline panel seams
+                let ang = std.f32.atan2(p.z, p.x)
+                let r_cyl = std.f32.sqrt(p.x * p.x + p.z * p.z)
+                let oct_a = ang - std.f32.floor(ang / (PI_TAU / 8.0) + 0.5) * (PI_TAU / 8.0)
+                let pan_u = std.f32.floor((ang + PI_PI) / PI_TAU * 24.0).to_i32()
+                let pan_v = std.f32.floor(p.y * 2.4).to_i32()
+                let h_pan = pi_hash2(pan_u, pan_v, PI_STATION_SEED + 821u32)
+                let seam_y = pi_smoothstep(0.0, 0.08, pi_abs((p.y * 2.4) - pan_v.to_f32() - 0.5))
+                let plate_mul = (0.55 + 0.48 * h_pan) * (0.72 + 0.28 * seam_y)
+
+                let base_col = if mat == 1 {
+                    pi_scale(pi_col_hull_dark(), plate_mul * 1.15)
+                } else if mat == 2 {
+                    pi_scale(pi_lerp3(pi_col_hull_dark(), pi_col_hull_mid(), 0.52), plate_mul)
+                } else {
+                    pi_scale(pi_col_hull_dark(), plate_mul * 0.92)
+                }
+
+                // Cold overhead solar shaft grazing light + subtle opposite space fill
+                let view_d = pi_scale(rd, -1.0)
+                let depth_fade = std.f32.exp(-pi_max(0.0, 1.5 - p.y) * 0.22)
+                let ndl_key = pi_max(0.0, pi_dot(n, shaft_key))
+                let half_k = pi_unit(pi_add(shaft_key, view_d))
+                let spec_k = std.f32.pow(pi_max(0.0, pi_dot(n, half_k)), 36.0) * 0.26
+                let lit = pi_mul(base_col, pi_scale(sun_rad, ndl_key * 0.14 * depth_fade))
+                lit = pi_add(lit, pi_scale(v3(0.42, 0.48, 0.58), spec_k * depth_fade))
+
+                // Deep sculpted shadow floor from shared fill vector (readable dark steel, never flat black)
+                let ndl_fill = 0.5 + 0.5 * pi_dot(n, fill_d)
+                lit = pi_add(lit, pi_mul(base_col, pi_scale(space_f, 1.15 * ndl_fill)))
+
+                // Emerald Cherenkov bounce licking UPWARD off the dark metallic ribs & shutter bellies
+                let up_dir = pi_unit(v3(-p.x * 0.35, -1.0, -p.z * 0.35))
+                let ch_ndl = pi_max(0.0, pi_dot(n, up_dir))
+                let half_c = pi_unit(pi_add(up_dir, view_d))
+                let ch_spec = std.f32.pow(pi_max(0.0, pi_dot(n, half_c)), 26.0) * 0.48
+                let depth_up = pi_clamp01((-p.y) / 14.0)
+                let ch_fall = std.f32.exp(-(1.0 - depth_up) * pi_lerp(4.4, 2.1, cherenkov_flood))
+                let ch_int = (0.04 + 0.58 * cherenkov_flood) * ch_fall
+                let ch_diff = pi_mul(base_col, pi_scale(pi_col_beam_emerald(), ch_ndl * ch_int * 1.18))
+                let ch_sp = pi_scale(pi_lerp3(pi_col_beam_emerald(), pi_col_beam_core(), 0.20), ch_spec * ch_int * 0.24)
+                lit = pi_add(lit, pi_add(ch_diff, ch_sp))
+
+                // Crisp horizontal maintenance slits strictly centered in flat outer wall bays (zero detached rib pixels!)
+                if mat == 0 && r_cyl > S05_SHAFT_R - 0.045 && pi_abs(oct_a) > 0.24 && pi_abs(oct_a) < 0.34 && h_pan > 0.86 {
+                    let frac_y = (p.y * 2.4) - pan_v.to_f32()
+                    let frac_a = ((ang + PI_PI) / PI_TAU * 24.0) - pan_u.to_f32()
+                    if pi_abs(frac_y - 0.5) < 0.025 && pi_abs(frac_a - 0.5) < 0.20 {
+                        let strip_c = if h_pan > 0.93 { pi_col_viewport_warm() } else { pi_col_viewport_cool() }
+                        lit = pi_add(lit, pi_scale(strip_c, 0.34))
+                    }
+                }
+
+                // Emerald induction coils lighting up inside each collimating ring as it slams locked
+                if mat == 2 {
+                    let best_coil: f32 = 0.0
+                    let best_flash: f32 = 0.0
+                    for i in 0..6 {
+                        let ry = s05_ring_y(i.to_i32())
+                        if pi_abs(p.y - ry) < 0.24 {
+                            let (locked, flash, ox, oz) = s05_ring_state(i.to_i32(), u)
+                            let rr = std.f32.sqrt((p.x - ox) * (p.x - ox) + (p.z - oz) * (p.z - oz))
+                            let inner_r = s05_ring_inner_r(i.to_i32())
+                            let edge = pi_smoothstep(0.042, 0.006, pi_abs(rr - inner_r))
+                            let slit = pi_smoothstep(0.075, 0.015, pi_abs(p.y - ry))
+                            let c_k = edge * slit * locked
+                            if c_k > best_coil {
+                                best_coil = c_k
+                                best_flash = flash
+                            }
+                        }
+                    }
+                    if best_coil > 0.01 {
+                        lit = pi_add(lit, pi_scale(pi_col_beam_emerald(), best_coil * (0.42 + 0.48 * best_flash)))
+                        lit = pi_add(lit, pi_scale(pi_col_beam_core(), best_coil * best_coil * 0.22 * best_flash))
+                    }
+                }
+
+                // Subtle razor-thin warm hazard seam strictly along the blast shutter leading edge
+                if mat == 1 {
+                    let gap = s05_shutter_open(u)
+                    let edge_d = pi_abs(pi_abs(p.x) + pi_abs(p.z) * 0.24 - gap)
+                    if edge_d < 0.008 && pi_abs(p.y - S05_SHUTTER_Y) < 0.04 {
+                        lit = pi_add(lit, pi_scale(pi_col_viewport_warm(), 0.22))
+                    }
+                }
+
+                lit
+            }
+
+            let t_occ = if hit { t } else { 20.0 }
+            col = pi_add(col, s05_cherenkov_glow(eye, rd, t_occ, u, t_s))
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s05_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let acc: u64 = 0u64
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s05_pad4(f: u64) -> str {
+    if f < 10u64 { "000${f}" }
+    else if f < 100u64 { "00${f}" }
+    else if f < 1000u64 { "0${f}" }
+    else { "${f}" }
+}
+
+priv fn s05_hero_frame() -> u64 {
+    let (f0, f1) = pi_shot_span(.Shot05OrbitalAlign)
+    f0 + ((f1 - f0) * 68u64) / 100u64
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        s05_run()
+    }
+}
+
+priv fn s05_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let (shot_f0, shot_f1) = pi_shot_span(.Shot05OrbitalAlign)
+    let hero_f = s05_hero_frame()
+
+    let mode_hero = false
+    let mode_seq = false
+    let frame_f = hero_f
+    let start_f = shot_f0
+    let end_f = shot_f1
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_05.png"
+    let out_dir: str = "target/frames/shot_05"
+
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            frame_f = s05_parse_u64_or(args[i + 1u64], hero_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_seq = true
+            start_f = s05_parse_u64_or(args[i + 1u64], shot_f0)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_seq = true
+            end_f = s05_parse_u64_or(args[i + 1u64], shot_f1)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s05_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s05_parse_u64_or(args[i + 1u64], PI_WIDTH.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s05_parse_u64_or(args[i + 1u64], PI_HEIGHT.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_seq {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let p = "${out_dir}/frame_${s05_pad4(f)}.png"
+                let dt = s05_render_frame(f, w, h, p)?
+                std.sys.Stdio.write_out("shot_05: f${f} -> $p (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let rf = if mode_hero { hero_f } else { frame_f }
+            let rw = if mode_hero { PI_WIDTH } else { w }
+            let rh = if mode_hero { PI_HEIGHT } else { h }
+            let dt = s05_render_frame(rf, rw, rh, out_path)?
+            std.sys.Stdio.write_out("shot_05: f${rf} -> $out_path (${rw}x${rh}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_05 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_05 io error")
+            1u8
+        }
+    }
+}
