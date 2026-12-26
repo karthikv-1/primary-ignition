@@ -34,34 +34,34 @@ pub const PI_FX_SEED: u32 = 880813u32
 pub const PI_GRAIN_SEED_BASE: u32 = 24091977u32
 
 /// Fixed global solar direction (normalized: light comes FROM this direction).
-/// Side-right-above key casting dramatic chiaroscuro half-lit crescent & hard dish shadows.
+/// Pure dramatic right-side key casting identical dark-side crescents across station AND planet.
 pub fn pi_sun_dir() -> V3 {
-    pi_unit(v3(0.86, 0.26, 0.44))
+    pi_unit(v3(0.96, 0.21, 0.16))
 }
 
 /// Fixed solar linear radiance (calibrated for Blender 5.2 OCIO AgX Base Rec.1886).
 pub fn pi_sun_radiance() -> V3 {
-    v3(2.95, 2.82, 2.60)
+    v3(3.15, 2.98, 2.74)
 }
 
-/// Subtle cool deep-space fill so titanium metallic darks stay richly readable (never flat black).
+/// Deep-space shadow floor (very restrained so unlit hemispheres stay deep sculpted gunmetal, never flat black).
 pub fn pi_space_fill() -> V3 {
-    v3(0.022, 0.030, 0.044)
+    v3(0.011, 0.015, 0.024)
 }
 
 /// Subtle bounced starlight rim direction (opposite-lower cool fill).
 pub fn pi_fill_dir() -> V3 {
-    pi_unit(v3(-0.72, -0.22, -0.66))
+    pi_unit(v3(-0.82, -0.20, -0.53))
 }
 
 // ---------------------------------------------------------------------------
 // 3. Shared Color Palette (Display-Linear Rec.709 constants)
 // ---------------------------------------------------------------------------
-pub fn pi_col_hull_light() -> V3 { v3(0.165, 0.175, 0.192) }    // Weathered titanium (#70747B)
-pub fn pi_col_hull_mid() -> V3 { v3(0.095, 0.102, 0.116) }      // Gunmetal armor plate (#565960)
-pub fn pi_col_hull_dark() -> V3 { v3(0.038, 0.044, 0.054) }     // Deep trench gunmetal (#363A42)
-pub fn pi_col_viewport_warm() -> V3 { v3(3.8, 2.55, 1.05) }     // Tiny warm sodium viewports (#FFE0A8)
-pub fn pi_col_viewport_cool() -> V3 { v3(1.15, 1.75, 2.55) }    // Sparse cool bridge slit (#B8DCFF)
+pub fn pi_col_hull_light() -> V3 { v3(0.155, 0.166, 0.184) }    // Cool brushed titanium (#6D7179)
+pub fn pi_col_hull_mid() -> V3 { v3(0.088, 0.096, 0.110) }      // Dark gunmetal sector (#52565E)
+pub fn pi_col_hull_dark() -> V3 { v3(0.030, 0.035, 0.044) }     // Deep trench gunmetal (#2F333B)
+pub fn pi_col_viewport_warm() -> V3 { v3(4.2, 2.75, 1.05) }     // Warm sodium micro-viewport strips (#FFE0A0)
+pub fn pi_col_viewport_cool() -> V3 { v3(1.25, 2.05, 3.10) }    // Cool recessed trench bay strips (#B8E0FF)
 
 pub fn pi_col_ocean_deep() -> V3 { v3(0.005, 0.028, 0.125) }    // Deep pelagic ocean (#0E2C5E)
 pub fn pi_col_ocean_shelf() -> V3 { v3(0.012, 0.095, 0.155) }   // Coastal continental shelf (#1B566E)
@@ -72,13 +72,13 @@ pub fn pi_col_ice() -> V3 { v3(0.46, 0.52, 0.60) }              // Polar snow/ic
 pub fn pi_col_cloud() -> V3 { v3(0.58, 0.61, 0.66) }            // High sunlit cloud albedo (#CDD2DA)
 pub fn pi_col_rayleigh() -> V3 { v3(0.12, 0.42, 1.15) }         // Ice-blue atmospheric limb (#5CAEFF)
 
-pub fn pi_col_beam_core() -> V3 { v3(5.2, 11.5, 6.2) }          // Hot mint-white emerald core
-pub fn pi_col_beam_emerald() -> V3 { v3(0.12, 4.6, 0.92) }      // Saturated superlaser emerald (#28FF7A)
-pub fn pi_col_beam_halo() -> V3 { v3(0.02, 1.15, 0.30) }        // Outer ionized plasma halo (#0D8F47)
+pub fn pi_col_beam_core() -> V3 { v3(14.0, 18.0, 14.5) }        // Razor incandescent white-hot inner core
+pub fn pi_col_beam_emerald() -> V3 { v3(0.10, 6.8, 1.25) }      // Tight rich emerald plasma corona (#1AFF80)
+pub fn pi_col_beam_halo() -> V3 { v3(0.015, 0.95, 0.24) }       // Restrained close-in ionized edge (#0B7A3B)
 
-pub fn pi_col_magma_hot() -> V3 { v3(11.0, 5.2, 0.85) }         // Incandescent core fissure
-pub fn pi_col_magma_mid() -> V3 { v3(3.6, 0.68, 0.05) }         // Molten mantle orange
-pub fn pi_col_magma_cool() -> V3 { v3(0.32, 0.04, 0.008) }      // Cooling basalt crust crack
+pub fn pi_col_magma_hot() -> V3 { v3(13.5, 6.8, 1.45) }         // Incandescent white-gold magma core
+pub fn pi_col_magma_mid() -> V3 { v3(4.5, 0.85, 0.06) }         // Molten mantle orange
+pub fn pi_col_magma_cool() -> V3 { v3(0.42, 0.045, 0.008) }     // Cooling basalt crust crack
 pub fn pi_col_shock_core() -> V3 { v3(7.5, 8.8, 9.6) }          // Razor-bright shockwave edge
 pub fn pi_col_shock_outer() -> V3 { v3(0.75, 1.85, 2.75) }      // Ionized blue-white wake
 pub fn pi_col_vector_green() -> V3 { v3(0.25, 2.2, 0.65) }      // Shot 6a retro phosphor reticle
@@ -88,17 +88,17 @@ pub fn pi_col_vector_amber() -> V3 { v3(2.4, 1.25, 0.22) }      // Shot 6a warni
 // 4. Global AgX Exposure, White Balance & Anamorphic Streak Baseline
 // ---------------------------------------------------------------------------
 pub const PI_EXPOSURE_EV: f32 = 0.0             // Global baseline EV (never drift across cuts)
-pub const PI_LOG_CONTRAST: f32 = 1.08           // Crisp 35mm theatrical punch around 18% grey
+pub const PI_LOG_CONTRAST: f32 = 1.10           // Crisp 35mm theatrical punch around 18% grey
 pub const PI_WB_R: f32 = 1.0                    // Locked D65 white balance
 pub const PI_WB_G: f32 = 1.0
 pub const PI_WB_B: f32 = 1.015                  // Hairline cool-steel cinema bias
 pub const PI_VIGNETTE: f32 = 0.18               // Cosine-fourth optical falloff
-pub const PI_GRAIN_STRENGTH: f32 = 0.011        // Fine 35mm silver-halide grain
-pub const PI_ANAMORPHIC_THRESHOLD: f32 = 2.65   // Only super-bright core & sparks trigger streaks
-pub const PI_ANAMORPHIC_STRENGTH: f32 = 0.20    // Unified streak intensity
-pub const PI_ANAMORPHIC_STRETCH: f32 = 3.2      // 2.39:1 horizontal streak aspect
-pub const PI_BLOOM_THRESHOLD: f32 = 1.45        // Soft highlight bloom knee
-pub const PI_BLOOM_STRENGTH: f32 = 0.13         // Restrained optical bloom
+pub const PI_GRAIN_STRENGTH: f32 = 0.010        // Fine 35mm silver-halide grain
+pub const PI_ANAMORPHIC_THRESHOLD: f32 = 9.5    // Only blazing white-hot plasma cores trigger post streak
+pub const PI_ANAMORPHIC_STRENGTH: f32 = 0.10    // Subtle optical flare (fx.blood owns hero focal/impact streaks)
+pub const PI_ANAMORPHIC_STRETCH: f32 = 3.6      // 2.39:1 horizontal streak aspect
+pub const PI_BLOOM_THRESHOLD: f32 = 2.2         // Keep bloom tight around hot plasma, never foggy
+pub const PI_BLOOM_STRENGTH: f32 = 0.075        // Restrained optical glow (zero green haze wash)
 
 /// Locked Bloodshot `CinemaGrade` preset for all 10 shots (with global-frame grain progression).
 pub fn pi_cinema_grade(global_frame: u64) -> bloodshot.gpu.CinemaGrade {
@@ -473,11 +473,11 @@ pub fn pi_post_and_tonemap_agx(
         }
     }
 
-    // Separable isotropic bloom (horizontal + vertical exponential blur on 1/4-res buffer)
+    // Separable tight isotropic bloom (zero foggy wash; hugs bright cores cleanly)
     let t_r: Vec<f32> = Vec.filled(bn, 0.0)
     let t_g: Vec<f32> = Vec.filled(bn, 0.0)
     let t_b: Vec<f32> = Vec.filled(bn, 0.0)
-    let rad_iso: i64 = 12
+    let rad_iso: i64 = 8
     for by in 0..bh {
         let row = by * bw
         for bx in 0..bw {
@@ -489,7 +489,7 @@ pub fn pi_post_and_tonemap_agx(
             for k in (-rad_iso)..(rad_iso + 1) {
                 let xx = bxi + k
                 if xx >= 0 && xx < bw.to_i64() {
-                    let wt = std.f32.exp(-(k * k).to_f32() / 36.0)
+                    let wt = std.f32.exp(-(k * k).to_f32() / 16.0)
                     let idx = row + xx.to_u64()
                     sr = sr + b_r[idx] * wt
                     sg = sg + b_g[idx] * wt
@@ -516,7 +516,7 @@ pub fn pi_post_and_tonemap_agx(
             for k in (-rad_iso)..(rad_iso + 1) {
                 let yy = byi + k
                 if yy >= 0 && yy < bh.to_i64() {
-                    let wt = std.f32.exp(-(k * k).to_f32() / 36.0)
+                    let wt = std.f32.exp(-(k * k).to_f32() / 16.0)
                     let idx = yy.to_u64() * bw + bx
                     sr = sr + t_r[idx] * wt
                     sg = sg + t_g[idx] * wt
@@ -531,14 +531,14 @@ pub fn pi_post_and_tonemap_agx(
         }
     }
 
-    // Separable wide horizontal anamorphic lens streak (only super-bright emitters trigger!)
+    // Separable thin, wide horizontal anamorphic lens-flare streak (only blazing HDR cores trigger!)
     let mut_ana_r: Vec<f32> = Vec.filled(bn, 0.0)
     let mut_ana_g: Vec<f32> = Vec.filled(bn, 0.0)
     let mut_ana_b: Vec<f32> = Vec.filled(bn, 0.0)
     let mut_at_r: Vec<f32> = Vec.filled(bn, 0.0)
     let mut_at_g: Vec<f32> = Vec.filled(bn, 0.0)
     let mut_at_b: Vec<f32> = Vec.filled(bn, 0.0)
-    // Gentle vertical pre-filter (sigma ~1.6) so horizontal streaks never show scanline banding
+    // Tight vertical pre-filter so horizontal streaks stay crisp razor-thin anamorphic bands
     for by in 0..bh {
         let byi = by.to_i64()
         for bx in 0..bw {
@@ -546,10 +546,10 @@ pub fn pi_post_and_tonemap_agx(
             let mut_sg: f32 = 0.0
             let mut_sb: f32 = 0.0
             let mut_sw: f32 = 0.0
-            for k in (-2i64)..(3i64) {
+            for k in (-1i64)..(2i64) {
                 let yy = byi + k
                 if yy >= 0 && yy < bh.to_i64() {
-                    let wt = std.f32.exp(-(k * k).to_f32() / 2.2)
+                    let wt = std.f32.exp(-(k * k).to_f32() / 0.9)
                     let idx = yy.to_u64() * bw + bx
                     let r = b_r[idx]
                     let g = b_g[idx]
@@ -568,7 +568,7 @@ pub fn pi_post_and_tonemap_agx(
             mut_at_b[oi] = mut_sb / mut_sw
         }
     }
-    let rad_ana: i64 = 52
+    let rad_ana: i64 = 84
     for by in 0..bh {
         let row = by * bw
         for bx in 0..bw {
@@ -581,7 +581,7 @@ pub fn pi_post_and_tonemap_agx(
                 let xx = bxi + k
                 if xx >= 0 && xx < bw.to_i64() {
                     let d = pi_abs(k.to_f32())
-                    let wt = std.f32.exp(-d / 20.0)
+                    let wt = std.f32.exp(-d / 28.0)
                     let idx = row + xx.to_u64()
                     mut_sr = mut_sr + mut_at_r[idx] * wt
                     mut_sg = mut_sg + mut_at_g[idx] * wt
@@ -590,10 +590,10 @@ pub fn pi_post_and_tonemap_agx(
                 }
             }
             let out_i = row + bx
-            // Subtle cool-cyan optical coating shift on anamorphic streaks
-            mut_ana_r[out_i] = (mut_sr / mut_sw) * 0.58
-            mut_ana_g[out_i] = (mut_sg / mut_sw) * 0.98
-            mut_ana_b[out_i] = (mut_sb / mut_sw) * 1.15
+            // Crisp cyan-emerald coated anamorphic lens streak tint
+            mut_ana_r[out_i] = (mut_sr / mut_sw) * 0.55
+            mut_ana_g[out_i] = (mut_sg / mut_sw) * 1.05
+            mut_ana_b[out_i] = (mut_sb / mut_sw) * 1.25
         }
     }
     let ana_r = mut_ana_r

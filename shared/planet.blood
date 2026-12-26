@@ -103,11 +103,11 @@ pub fn pi_planet_atmosphere(
         let outer_env = pi_smoothstep(atmo_r, radius + (atmo_r - radius) * 0.15, r)
         scatter = pi_add(scatter, pi_scale(rayleigh_col, dens * outer_env * dt / radius * day * trans * 8.2))
 
-        // Localized emerald atmospheric ionization around the superlaser entry column
+        // Tight localized emerald atmospheric ionization hugging the superlaser entry shaft
         if beam_power > 0.001 {
             let b_dot = pi_dot(n_p, beam_hit_dir)
-            let ion = std.f32.exp(-((1.0 - b_dot) * 58.0)) * beam_power
-            scatter = pi_add(scatter, pi_scale(pi_col_beam_emerald(), dens * outer_env * dt / radius * ion * 12.0))
+            let ion = std.f32.exp(-((1.0 - b_dot) * 140.0)) * beam_power
+            scatter = pi_add(scatter, pi_scale(pi_col_beam_emerald(), dens * outer_env * dt / radius * ion * 8.0))
         }
     }
 
@@ -236,9 +236,9 @@ pub fn pi_trace_planet(
         let haze = std.f32.pow(1.0 - ndv, 3.4) * pi_smoothstep(-0.08, 0.25, ndl_geom)
         surf_col = pi_lerp3(surf_col, pi_scale(pi_col_rayleigh(), 0.45), haze * 0.30)
 
-        // Optional superlaser emerald bounce & tectonic magma crust fracture (Shots 08–09 / Lookdev)
+        // Violent grounded plasma impact, underlit clouds, fiery shockwave ring & magma fractures
         if beam_power > 0.001 || fracture_progress > 0.001 {
-            let fx_col = pi_eval_crust_fracture(n_geom, impact_dir, beam_power, fracture_progress, t_s)
+            let fx_col = pi_eval_crust_fracture_clouds(n_geom, impact_dir, cloud_d, beam_power, fracture_progress, t_s)
             surf_col = pi_add(surf_col, fx_col)
         }
     }

@@ -1,5 +1,7 @@
 /// Primary Ignition — Superlaser Energy, Crust Fracture, Core Rupture, Debris & Shockwave FX.
-/// Shared volumetric linear-HDR shader primitives matching AgX highlight rolloff across Shots 06b–10.
+/// Wave 1.5 upgrade: razor-sharp white-hot beam cores, tight emerald plasma corona (zero wide
+/// green fog blobs), blazing focal prism knot with horizontal anamorphic streak, and a violent,
+/// turbulent fiery atmospheric shockwave + underlit clouds + jagged magma crust fractures.
 namespace bloodshot
 
 // ---------------------------------------------------------------------------
@@ -36,7 +38,8 @@ pub fn pi_ray_segment_dist(ro: V3, rd: V3, a: V3, b: V3) -> (f32, f32, f32) {
     (pi_len(pi_sub(pr, pa)), s, t)
 }
 
-/// Evaluates volumetric radiance of one glowing beam segment `(a -> b)` with core + mid sheath + halo.
+/// Evaluates razor-sharp volumetric radiance of one beam segment `(a -> b)`:
+/// incandescent white-hot inner core + tight saturated emerald plasma corona (no blurry fog!).
 pub fn pi_beam_segment(
     ro: V3,
     rd: V3,
@@ -51,27 +54,51 @@ pub fn pi_beam_segment(
     let (d, s, t_ray) = pi_ray_segment_dist(ro, rd, a, b)
     if t_ray > t_max_occlude { return v3(0.0, 0.0, 0.0) }
 
-    // Traveling plasma pulse ripples along beam axis
-    let ripple = 0.88 + 0.12 * std.f32.sin(s * 28.0 - t_s * 34.0)
-                      + 0.07 * std.f32.sin(s * 61.0 - t_s * 57.0)
+    // Hard cutoff past 6.5x core radius so beams never bleed foggy green haze across space
     let r = d / pi_max(core_radius, 1.0e-4)
-    let core = std.f32.exp(-r * r * 2.2)
-    let sheath = std.f32.exp(-r * r * 0.34)
-    let halo = std.f32.exp(-r * 0.42) * 0.28
+    if r > 6.5 { return v3(0.0, 0.0, 0.0) }
+
+    // Subtle high-frequency plasma core oscillation along beam axis
+    let ripple = 0.92 + 0.08 * std.f32.sin(s * 34.0 - t_s * 38.0)
+                      + 0.05 * std.f32.sin(s * 73.0 - t_s * 61.0)
+    let core = std.f32.exp(-r * r * 6.5)          // razor incandescent white-hot spine
+    let inner = std.f32.exp(-r * r * 1.45)        // tight emerald sheath hugging the core
+    let corona = std.f32.exp(-r * 1.35) * 0.16    // sharp falloff outer corona (zero wide fog!)
 
     let col = pi_add(
-        pi_add(pi_scale(pi_col_beam_core(), core * 1.15),
-               pi_scale(pi_col_beam_emerald(), sheath * 0.88)),
-        pi_scale(pi_col_beam_halo(), halo)
+        pi_add(pi_scale(pi_col_beam_core(), core * 1.45),
+               pi_scale(pi_col_beam_emerald(), inner * 0.95)),
+        pi_scale(pi_col_beam_halo(), corona)
     )
     pi_scale(col, intensity * ripple)
 }
 
-/// Evaluates the iconic **8-beam emerald tributary convergence** + **composite superlaser lance**.
-/// - `station_center`, `station_r`, `dish_axis`: match `shared/pi_station`.
-/// - `target_pos`: end of the main composite beam (e.g., planet impact point).
-/// - `tributary_charge`: `0..1` brightness of the 8 converging dish beams.
-/// - `main_beam_power`: `0..1` brightness of the composite primary ignition lance.
+/// Evaluates a crisp horizontal anamorphic lens-flare streak emitted by a bright world-space point
+/// (focal prism knot or planetary impact epicenter) using the camera's horizontal screen axis `cam_right`.
+priv fn point_anamorphic_streak(
+    ro: V3,
+    rd: V3,
+    pt: V3,
+    cam_right: V3,
+    scale_r: f32,
+    tint: V3,
+    intensity: f32,
+    t_max_occlude: f32,
+) -> V3 {
+    let po = pi_sub(pt, ro)
+    let tp = pi_dot(po, rd)
+    if tp <= 0.0 || tp > t_max_occlude { return v3(0.0, 0.0, 0.0) }
+    let delta = pi_sub(pi_add(ro, pi_scale(rd, tp)), pt)
+    let dx = pi_abs(pi_dot(delta, cam_right)) / pi_max(scale_r * 14.0, 1.0e-4)
+    let up_delta = pi_sub(delta, pi_scale(cam_right, pi_dot(delta, cam_right)))
+    let dy = pi_len(up_delta) / pi_max(scale_r * 0.28, 1.0e-4)
+    if dy > 4.5 || dx > 4.0 { return v3(0.0, 0.0, 0.0) }
+    let streak = std.f32.exp(-dy * dy * 1.6) * std.f32.exp(-dx * 1.9)
+    pi_scale(tint, streak * intensity)
+}
+
+/// Evaluates the iconic **8-beam emerald tributary convergence** + **focal prism knot** +
+/// **tightly collimated composite superlaser lance** + crisp horizontal anamorphic streaks.
 pub fn pi_eval_superlaser_beam(
     ro: V3,
     rd: V3,
@@ -85,61 +112,85 @@ pub fn pi_eval_superlaser_beam(
     t_max_occlude: f32,
 ) -> V3 {
     let focus = pi_dish_focus_point(station_center, station_r, dish_axis)
+    let cam_right = pi_unit(pi_cross(rd, v3(0.0, 1.0, 0.0)))
     let sum = v3(0.0, 0.0, 0.0)
 
-    // 8 symmetric emerald tributary beams converging from perimeter towers into focal point
+    // 8 razor-tight symmetric tributary beams snapping precisely from the 8 perimeter emitter towers
     if tributary_charge > 0.001 {
-        let trib_r = station_r * 0.015
+        let trib_r = station_r * 0.0085
         for i in 0..8 {
             let em = pi_emitter_pos(station_center, station_r, dish_axis, i.to_i32())
             let b = pi_beam_segment(ro, rd, em, focus, trib_r, tributary_charge * 1.25, t_s + i.to_f32() * 0.17, t_max_occlude)
             sum = pi_add(sum, b)
         }
-        // Bright converging focal singularity node
+
+        // Blazing white-hot focal prism knot right in front of the concave dish
         let ao = pi_sub(focus, ro)
         let tf = pi_dot(ao, rd)
         if tf > 0.0 && tf < t_max_occlude {
-            let df = pi_len(pi_sub(pi_add(ro, pi_scale(rd, tf)), focus)) / pi_max(station_r * 0.048, 1.0e-4)
-            let node_core = std.f32.exp(-df * df * 1.8)
-            let node_halo = std.f32.exp(-df * 0.65) * 0.45
-            let node = pi_add(pi_scale(pi_col_beam_core(), node_core * 1.7),
-                              pi_scale(pi_col_beam_emerald(), node_halo * 1.2))
-            sum = pi_add(sum, pi_scale(node, tributary_charge * (0.85 + 0.55 * main_beam_power)))
+            let df = pi_len(pi_sub(pi_add(ro, pi_scale(rd, tf)), focus)) / pi_max(station_r * 0.026, 1.0e-4)
+            if df < 6.0 {
+                let knot_white = std.f32.exp(-df * df * 2.8)
+                let knot_em = std.f32.exp(-df * 1.15) * 0.42
+                let knot = pi_add(
+                    pi_scale(pi_col_beam_core(), knot_white * 2.1),
+                    pi_scale(pi_col_beam_emerald(), knot_em * 1.1)
+                )
+                sum = pi_add(sum, pi_scale(knot, tributary_charge * (0.85 + 0.45 * main_beam_power)))
+            }
+            // Crisp razor-thin horizontal anamorphic lens flare off the blazing focal knot
+            let flare_f = point_anamorphic_streak(
+                ro, rd, focus, cam_right, station_r * 0.032,
+                v3(0.45, 2.35, 1.35), tributary_charge * 0.72, t_max_occlude
+            )
+            sum = pi_add(sum, flare_f)
         }
     }
 
-    // Main composite emerald superlaser lance from focal point to target
+    // Tightly collimated composite superlaser lance shooting forward from the focal prism knot
     if main_beam_power > 0.001 {
-        let main_r = station_r * 0.038 * (0.88 + 0.12 * std.f32.sin(t_s * 43.0))
-        let lance = pi_beam_segment(ro, rd, focus, target_pos, main_r, main_beam_power * 1.9, t_s, t_max_occlude)
-        // Outer ionization tube along main beam
-        let ion = pi_beam_segment(ro, rd, focus, target_pos, main_r * 2.8, main_beam_power * 0.24, t_s * 0.7, t_max_occlude)
-        sum = pi_add(sum, pi_add(lance, ion))
+        let main_r = station_r * 0.022 * (0.94 + 0.06 * std.f32.sin(t_s * 43.0))
+        let lance = pi_beam_segment(ro, rd, focus, target_pos, main_r, main_beam_power * 1.95, t_s, t_max_occlude)
+        // Very tight secondary ionized skin hugging the collimated lance (no blurry fog!)
+        let skin = pi_beam_segment(ro, rd, focus, target_pos, main_r * 1.65, main_beam_power * 0.22, t_s * 0.7, t_max_occlude)
+        sum = pi_add(sum, pi_add(lance, skin))
 
-        // Impact plasma boil flare where the composite beam strikes the target
+        // Incandescent white-green plasma impact spike + crisp horizontal anamorphic flare
         let io = pi_sub(target_pos, ro)
         let ti = pi_dot(io, rd)
-        if ti > 0.0 && ti < t_max_occlude + station_r * 0.25 {
-            let di = pi_len(pi_sub(pi_add(ro, pi_scale(rd, ti)), target_pos)) / pi_max(station_r * 0.13, 1.0e-4)
-            let splash = std.f32.exp(-di * di * 0.9) * 1.8 + std.f32.exp(-di * 0.5) * 0.48
-            let splash_col = pi_lerp3(pi_col_beam_emerald(), pi_col_beam_core(), std.f32.exp(-di * di * 2.4))
-            sum = pi_add(sum, pi_scale(splash_col, splash * main_beam_power))
+        if ti > 0.0 && ti < t_max_occlude + station_r * 0.16 {
+            let di = pi_len(pi_sub(pi_add(ro, pi_scale(rd, ti)), target_pos)) / pi_max(station_r * 0.056, 1.0e-4)
+            if di < 6.5 {
+                let imp_core = std.f32.exp(-di * di * 2.6) * 2.8
+                let imp_corona = std.f32.exp(-di * 1.35) * 0.52
+                let imp_col = pi_add(
+                    pi_scale(v3(15.0, 17.5, 13.0), imp_core * 0.55),
+                    pi_scale(pi_col_beam_emerald(), imp_corona)
+                )
+                sum = pi_add(sum, pi_scale(imp_col, main_beam_power))
+            }
+            let flare_i = point_anamorphic_streak(
+                ro, rd, target_pos, cam_right, station_r * 0.048,
+                v3(0.65, 2.55, 1.50), main_beam_power * 0.85, t_max_occlude + station_r * 0.2
+            )
+            sum = pi_add(sum, flare_i)
         }
     }
     sum
 }
 
 // ---------------------------------------------------------------------------
-// 2. Planetary Magma Crust-Fracture Shader (Shot 08 & Proof Still #2)
+// 2. Violent Grounded Planetary Impact & Magma Crust-Fracture Shader
 // ---------------------------------------------------------------------------
-/// Evaluates incandescent tectonic magma fractures and emerald plasma bounce on a planet surface.
-/// `n_surf`: outward unit normal of planet surface point.
-/// `impact_dir`: unit normal pointing toward beam impact epicenter.
-/// `beam_power`: `0..1` direct emerald energy splash.
-/// `fracture_progress`: `0..1` spreading radial crust-fracture network.
-pub fn pi_eval_crust_fracture(
+/// Evaluates violent grounded impact glow:
+/// - Incandescent white-green plasma crater biting into the crust
+/// - Underlit cloud-deck scattering glowing emerald -> fiery amber around the impact
+/// - Broken, turbulent fiery atmospheric shockwave ring tearing across cloud banks
+/// - Jagged branching glowing orange-white magma crust fractures radiating outward
+pub fn pi_eval_crust_fracture_clouds(
     n_surf: V3,
     impact_dir: V3,
+    cloud_density: f32,
     beam_power: f32,
     fracture_progress: f32,
     t_s: f32,
@@ -148,41 +199,75 @@ pub fn pi_eval_crust_fracture(
     let dist = std.f32.sqrt(ang_d * 2.0) // chord distance on unit sphere [0..2]
     let out = v3(0.0, 0.0, 0.0)
 
-    // Direct emerald impact bounce + tight ionized shock ring on clouds/crust
+    // Turbulent directional noise warping the shockwave & magma fronts (breaks all geometric circles!)
+    let warp_n = pi_fbm3(pi_scale(n_surf, 9.5), 3, PI_FX_SEED + 41u32)
+    let fine_n = pi_fbm3_ridge(pi_scale(n_surf, 22.0), 3, PI_FX_SEED + 113u32)
+    let w_dist = dist + (warp_n - 0.5) * 0.075 + (fine_n - 0.5) * 0.032
+
     if beam_power > 0.001 {
-        let spot = std.f32.exp(-dist * dist * 78.0) * 3.4
-        let spill = std.f32.exp(-dist * 12.0) * 0.55
-        let ring_r = 0.075 + 0.16 * (1.0 - std.f32.exp(-t_s * 0.6))
-        let shock_ring = std.f32.exp(-((dist - ring_r) * (dist - ring_r)) / 0.0009) * 1.15
-        let e_col = pi_add(pi_scale(pi_col_beam_core(), spot * 0.55),
-                           pi_scale(pi_col_beam_emerald(), spill + shock_ring))
-        out = pi_add(out, pi_scale(e_col, beam_power))
+        // Blazing white-green plasma point directly at ground zero
+        let crater_hot = std.f32.exp(-w_dist * w_dist * 120.0) * 5.2
+        let ground_em = std.f32.exp(-w_dist * 18.0) * 0.72
+        out = pi_add(out, pi_scale(pi_col_beam_core(), crater_hot * 0.45 * beam_power))
+        out = pi_add(out, pi_scale(pi_col_beam_emerald(), ground_em * beam_power))
+
+        // Underlit cloud-deck scattering: clouds near ground zero blaze emerald-white -> fiery orange!
+        let cloud_scatter_r = std.f32.exp(-w_dist * 6.8) * (0.28 + 0.92 * cloud_density)
+        let em_to_fire = pi_smoothstep(0.04, 0.24, w_dist)
+        let under_col = pi_lerp3(v3(2.2, 5.8, 2.4), v3(5.4, 1.45, 0.22), em_to_fire)
+        out = pi_add(out, pi_scale(under_col, cloud_scatter_r * beam_power * 0.85))
+
+        // Broken, turbulent fiery atmospheric shockwave ring tearing across the cloud deck
+        let ring_r = 0.14 + 0.16 * (1.0 - std.f32.exp(-t_s * 0.45)) + 0.05 * fracture_progress
+        let dr = w_dist - ring_r
+        let blast_band = std.f32.exp(-(dr * dr) / 0.00055)
+        let break_mask = pi_smoothstep(0.26, 0.72, warp_n * 0.6 + fine_n * 0.55)
+        let shock_fire = pi_lerp3(pi_col_magma_mid(), pi_col_magma_hot(), blast_band * 0.78)
+        // Outer vapor edge subtly kissed by emerald scatter on inner side
+        let inner_kiss = if dr < 0.0 { std.f32.exp(-(-dr) * 32.0) * 0.28 } else { 0.0 }
+        out = pi_add(out, pi_scale(shock_fire, blast_band * break_mask * 1.45 * beam_power))
+        out = pi_add(out, pi_scale(pi_col_beam_emerald(), inner_kiss * break_mask * beam_power))
     }
 
-    // Spreading razor-sharp ridged magma tectonic cracks radiating from impact epicenter
+    // Jagged branching orange-white magma crust fractures radiating violently outward
     if fracture_progress > 0.001 {
-        let reach = fracture_progress * 1.35
-        let wave_mask = pi_smoothstep(reach + 0.08, reach - 0.05, dist)
-        let r1 = pi_fbm3_ridge(pi_scale(n_surf, 7.5), 4, PI_FX_SEED + 17u32)
-        let r2 = pi_fbm3_ridge(pi_scale(n_surf, 18.0), 3, PI_FX_SEED + 91u32)
-        let crack_val = r1 * 0.70 + r2 * 0.30
-        let fissure = pi_smoothstep(0.76, 0.90, crack_val) * wave_mask
-        let hot_core = pi_smoothstep(0.89, 0.98, crack_val) * wave_mask
-        let crater = std.f32.exp(-dist * dist / pi_max(0.008 * fracture_progress, 0.0015))
+        let reach = fracture_progress * 1.38
+        let wave_mask = pi_smoothstep(reach + 0.09, reach - 0.06, w_dist)
+        let r1 = pi_fbm3_ridge(pi_scale(n_surf, 8.2), 4, PI_FX_SEED + 17u32)
+        let r2 = pi_fbm3_ridge(pi_scale(n_surf, 21.0), 3, PI_FX_SEED + 91u32)
+        // Radial bias amplifies cracks connected back toward the crater epicenter
+        let radial_boost = 0.12 * pi_smoothstep(0.55, 0.0, dist)
+        let crack_val = r1 * 0.68 + r2 * 0.32 + radial_boost
+        let fissure = pi_smoothstep(0.75, 0.89, crack_val) * wave_mask
+        let hot_core = pi_smoothstep(0.88, 0.97, crack_val) * wave_mask
+        let crater_lava = std.f32.exp(-w_dist * w_dist / pi_max(0.011 * fracture_progress, 0.002))
 
+        // Magma cracks punch cleanly through lower clouds while glowing brightly on exposed dark crust
+        let cloud_atten = 1.0 - 0.35 * cloud_density * pi_smoothstep(0.16, 0.55, dist)
         let mag = pi_add(
-            pi_scale(pi_col_magma_mid(), fissure * 1.25),
-            pi_scale(pi_col_magma_hot(), hot_core * 1.1 + crater * 1.35)
+            pi_add(pi_scale(pi_col_magma_cool(), fissure * 0.45),
+                   pi_scale(pi_col_magma_mid(), fissure * 1.45)),
+            pi_scale(pi_col_magma_hot(), hot_core * 1.35 + crater_lava * 1.6)
         )
-        out = pi_add(out, pi_scale(mag, 0.70 + 0.55 * fracture_progress))
+        out = pi_add(out, pi_scale(mag, cloud_atten * (0.72 + 0.62 * fracture_progress)))
     }
     out
+}
+
+/// Backward-compatible wrapper without cloud density parameter.
+pub fn pi_eval_crust_fracture(
+    n_surf: V3,
+    impact_dir: V3,
+    beam_power: f32,
+    fracture_progress: f32,
+    t_s: f32,
+) -> V3 {
+    pi_eval_crust_fracture_clouds(n_surf, impact_dir, 0.4, beam_power, fracture_progress, t_s)
 }
 
 // ---------------------------------------------------------------------------
 // 3. Volumetric Molten Core Rupture (Shot 09)
 // ---------------------------------------------------------------------------
-/// Evaluates volumetric incandescent core sphere & radial plasma plumes for planetary rupture.
 pub fn pi_eval_core_rupture(
     ro: V3,
     rd: V3,
@@ -218,8 +303,6 @@ pub fn pi_eval_core_rupture(
 // ---------------------------------------------------------------------------
 // 4. Iconic Expanding Razor-Bright Planar Shockwave Ring (Shots 09–10)
 // ---------------------------------------------------------------------------
-/// Intersects ray `(ro, rd)` with a tilted thin volumetric planetary shockwave ring centered at
-/// `center`, oriented by unit normal `ring_normal`, expanding to `ring_radius`.
 pub fn pi_eval_shockwave_ring(
     ro: V3,
     rd: V3,
@@ -241,7 +324,6 @@ pub fn pi_eval_shockwave_ring(
     let dr = dist - ring_radius
     let w = pi_max(ring_width, 1.0e-4)
 
-    // Razor-sharp bright leading edge + ionized trailing wake
     let leading = std.f32.exp(-(dr * dr) / (w * w * 0.09))
     let wake = if dr < 0.0 { std.f32.exp(-(-dr) / (w * 1.45)) } else { std.f32.exp(-dr / (w * 0.22)) }
 
@@ -258,8 +340,6 @@ pub fn pi_eval_shockwave_ring(
 // ---------------------------------------------------------------------------
 // 5. Backlit Tumbling Ember-Crusted Debris Field (Shots 09–10)
 // ---------------------------------------------------------------------------
-/// Evaluates a deterministic field of `count` tumbling angular crust-debris fragments
-/// exploding outward from `center`. Returns `(hit, t_hit, rgb)`.
 pub fn pi_trace_debris_field(
     ro: V3,
     rd: V3,
@@ -287,12 +367,10 @@ pub fn pi_trace_debris_field(
         if hit && t0 > 0.0 && t0 < best_t {
             let p_hit = pi_add(ro, pi_scale(rd, t0))
             let n = pi_unit(pi_sub(p_hit, pos))
-            // Perturb normal for rocky tumbling chunk silhouette/shading
             let spin = t_s * (0.4 + pi_hash_f32(si + 5u32) * 1.4)
             let cr = pi_fbm3(pi_add(pi_scale(n, 3.8), v3(spin, -spin * 0.6, i.to_f32() * 0.7)), 2, si + 11u32)
             let ndl = pi_max(0.0, pi_dot(n, sun))
             let rock_col = pi_scale(v3(0.08, 0.075, 0.072), 0.35 + 0.9 * cr)
-            // Molten ember veins facing back toward the shattered core
             let to_core = pi_unit(pi_sub(center, p_hit))
             let core_face = pi_max(0.0, pi_dot(n, to_core))
             let ember_mask = pi_smoothstep(0.45, 0.82, cr) * (0.35 + 0.65 * core_face)
@@ -310,7 +388,6 @@ pub fn pi_trace_debris_field(
 // ---------------------------------------------------------------------------
 // 6. Bloodshot ParticleSystem Config Builder (for Stage.particles parity)
 // ---------------------------------------------------------------------------
-/// Builds a deterministic stateless Bloodshot `ParticleSystem` for ember/debris bursts.
 pub fn pi_build_debris_particles(origin: ui.canvas.Pt, burst_ns: u64, seed: u32) -> ParticleSystem {
     ParticleSystem {
         seed

@@ -80,8 +80,8 @@ priv fn render_planet_beam_still(out_path: str, w: u32, h: u32) -> f64 needs { s
     let impact_dir = bloodshot.pi_unit(bloodshot.v3(-0.68, 0.16, 0.71))
     let target_pos = bloodshot.pi_add(planet_c, bloodshot.pi_scale(impact_dir, planet_r * 0.995))
 
-    let eye = bloodshot.v3(-0.18, 0.06, 4.18)
-    let target = bloodshot.v3(0.05, 0.02, 0.0)
+    let eye = bloodshot.v3(-0.34, 0.08, 4.28)
+    let target = bloodshot.v3(0.02, 0.02, 0.0)
     let (right, up, fwd) = bloodshot.pi_camera_basis(eye, target, bloodshot.v3(0.0, 1.0, 0.0))
     let fov_y_deg: f32 = 36.0
 
@@ -92,9 +92,11 @@ priv fn render_planet_beam_still(out_path: str, w: u32, h: u32) -> f64 needs { s
     let hf = h.to_f32()
 
     let t_s: f32 = 102.5 // Shot 08 mid-impact timeline position
-    let beam_power: f32 = 0.78
-    let tributary_charge: f32 = 0.85
-    let fracture_progress: f32 = 0.45
+    let beam_power: f32 = 0.92
+    let tributary_charge: f32 = 0.95
+    let fracture_progress: f32 = 0.48
+    let planet_bounce_dir = bloodshot.pi_unit(bloodshot.pi_sub(planet_c, station_c))
+    let planet_bounce_col = bloodshot.v3(0.018, 0.036, 0.068) // subtle cool blue planet-shine only
 
     for y in 0..hu {
         let py = y.to_f32()
@@ -106,9 +108,9 @@ priv fn render_planet_beam_still(out_path: str, w: u32, h: u32) -> f64 needs { s
             let col = bloodshot.pi_starfield(rd)
             let t_occ: f32 = 1.0e9
 
-            // Planet + cloud deck + Rayleigh limb + magma crust fracture
+            // Planet + cloud deck + Rayleigh limb + violent impact + fiery shockwave + magma cracks
             let (p_hit, p_t, p_col) = bloodshot.pi_trace_planet(
-                eye, rd, planet_c, planet_r, t_s, impact_dir, beam_power * 0.9, fracture_progress
+                eye, rd, planet_c, planet_r, t_s, impact_dir, beam_power, fracture_progress
             )
             if p_hit {
                 col = p_col
@@ -118,16 +120,16 @@ priv fn render_planet_beam_still(out_path: str, w: u32, h: u32) -> f64 needs { s
                 col = bloodshot.pi_add(col, p_col)
             }
 
-            // Battle station silhouette edge on upper-left firing the dish
-            let (s_hit, s_t, s_col) = bloodshot.pi_trace_station(
-                eye, rd, station_c, station_r, dish_axis, 0.95
+            // Battle station strictly lit by shared pi_sun_dir() + subtle cool planet-shine bounce
+            let (s_hit, s_t, s_col) = bloodshot.pi_trace_station_lit(
+                eye, rd, station_c, station_r, dish_axis, 0.95, planet_bounce_dir, planet_bounce_col
             )
             if s_hit && s_t < t_occ {
                 col = s_col
                 t_occ = s_t
             }
 
-            // 8-beam emerald tributary convergence + blazing composite superlaser lance
+            // 8 razor-sharp emerald tributary beams -> white-hot focal prism knot -> collimated lance
             let beam = bloodshot.pi_eval_superlaser_beam(
                 eye, rd, station_c, station_r, dish_axis,
                 target_pos, tributary_charge, beam_power, t_s, t_occ + 0.08
