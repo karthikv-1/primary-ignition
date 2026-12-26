@@ -1,0 +1,476 @@
+/// Primary Ignition — Shot 02: Low-Altitude Surface Flyover (`Shot02HullFlyover`).
+/// Frame range derived strictly from `pi_shot_span(PiShotId.Shot02HullFlyover)` in `shared/continuity.blood`.
+///
+/// Visual intent:
+/// - Fast, sweeping low-altitude skim across the curved gunmetal hull just south of the equatorial
+///   trench (staying cleanly clear of the northern dish bowl reserved for Shot 04!).
+/// - Crisp analytic rectangular city-block superstructure greebles (zero contour striping!),
+///   staggered armor plates, clustered horizontal warm/cool viewport strips, and razor-sharp
+///   dark-metallic dorsal radar spires with pinpoint aviation beacons on tips only.
+/// - Sweeps straight across the stark shared solar terminator (`pi_sun_dir()`), with horizon framed
+///    cleanly below the solar orb so long raking shadows across the hull dominate.
+/// - Continuous L→R forward glide IN (from Shot 01) and OUT (banking into Shot 03 trench rim).
+/// - Global-frame-indexed 35mm grain via `pi_post_and_tonemap_agx(..., global_frame, 0.0)`.
+namespace bloodshot
+
+priv const SHOT02_HERO_OFFSET: u64 = 192u64 // Crossing right into raking solar light (~22.0s)
+
+/// Converts spherical `(lon_rad, lat_rad, r)` (where `lon=0, lat=0` is `+Z` front face and
+/// increasing `lon` moves `+X` screen-right) to station-local Cartesian `V3`.
+priv fn s02_sph(lon: f32, lat: f32, r: f32) -> V3 {
+    let cl = std.f32.cos(lat)
+    v3(
+        r * cl * std.f32.sin(lon),
+        r * std.f32.sin(lat),
+        r * cl * std.f32.cos(lon)
+    )
+}
+
+/// Evaluates analytic box distance in `(u, v, h)` cell-space for crisp flat-walled city blocks
+/// and slender tapered radar spires with zero diagonal contour banding.
+/// Returns `(d_sdf, block_hash, spire_mask, strip_emis)`.
+priv fn s02_cell_box_sdf(lon: f32, lat: f32, h_above: f32) -> (f32, f32, f32, V3) {
+    // Cleanly clear equatorial trench band (return exact base-sphere distance, NOT 1.0!)
+    if pi_abs(lat) < 0.033 {
+        return (h_above, 0.0, 0.0, v3(0.0, 0.0, 0.0))
+    }
+
+    let cell_w: f32 = 1.0 / 68.0
+    let cell_h: f32 = 1.0 / 76.0
+    let cu = lon / cell_w
+    let cv = lat / cell_h
+    let ix = std.f32.floor(cu).to_i32()
+    let iy = std.f32.floor(cv).to_i32()
+    let fu = cu - std.f32.floor(cu) // [0, 1)
+    let fv = cv - std.f32.floor(cv) // [0, 1)
+
+    // Convert local offset from cell center into station-unit arc lengths
+    let lx = (fu - 0.5) * cell_w
+    let lz = (fv - 0.5) * cell_h
+
+    let h0 = pi_hash2(ix, iy, PI_STATION_SEED + 1201u32)
+    let h1 = pi_hash2(ix * 3 + 7, iy * 5 - 11, PI_STATION_SEED + 1609u32)
+
+    let d_best: f32 = h_above
+    let spire_mask: f32 = 0.0
+
+    // 1. Primary raised city-block armor plateau (true 3D box SDF = flat razor walls!)
+    if h0 > 0.30 {
+        let half_x = cell_w * (0.28 + 0.14 * h1)
+        let half_z = cell_h * (0.28 + 0.14 * h0)
+        let bh = 0.0024 + 0.0082 * ((h0 - 0.30) / 0.70)
+        let dx = pi_abs(lx) - half_x
+        let dz = pi_abs(lz) - half_z
+        let dy = h_above - bh
+        let out_x = pi_max(dx, 0.0)
+        let out_z = pi_max(dz, 0.0)
+        let out_y = pi_max(dy, 0.0)
+        let d_box = std.f32.sqrt(out_x * out_x + out_z * out_z + out_y * out_y)
+                  + pi_min(pi_max(dx, pi_max(dz, dy)), 0.0)
+        d_best = pi_min(d_best, d_box)
+
+        // 2. Stacked penthouse superstructure tier on major industrial sectors
+        if h1 > 0.52 {
+            let hx2 = half_x * 0.56
+            let hz2 = half_z * 0.58
+            let bh2 = bh + 0.0026 + 0.0056 * ((h1 - 0.52) / 0.48)
+            let dx2 = pi_abs(lx - cell_w * (h0 - 0.5) * 0.16) - hx2
+            let dz2 = pi_abs(lz - cell_h * (h1 - 0.5) * 0.14) - hz2
+            let dy2 = h_above - bh2
+            let ox2 = pi_max(dx2, 0.0)
+            let oz2 = pi_max(dz2, 0.0)
+            let oy2 = pi_max(dy2, 0.0)
+            let d_box2 = std.f32.sqrt(ox2 * ox2 + oz2 * oz2 + oy2 * oy2)
+                       + pi_min(pi_max(dx2, pi_max(dz2, dy2)), 0.0)
+            d_best = pi_min(d_best, d_box2)
+        }
+    }
+
+    // 3. Tall slender dark-metallic radar spires & comm masts (true tapered cylinder SDF!)
+    if h0 > 0.85 && h1 > 0.44 {
+        let spire_h = 0.019 + 0.016 * ((h0 - 0.85) / 0.15)
+        let sr = std.f32.sqrt(lx * lx + lz * lz)
+        let hf = pi_clamp01(h_above / spire_h)
+        let rad = pi_lerp(0.00145, 0.00038, hf)
+        let d_cyl = pi_max(sr - rad, h_above - spire_h)
+        if d_cyl < d_best {
+            d_best = d_cyl
+            spire_mask = 1.0
+        }
+        // Small armored base collar around spire foot
+        let d_col = pi_max(sr - 0.0026, h_above - 0.0065)
+        if d_col < d_best {
+            d_best = d_col
+            spire_mask = 0.5
+        }
+    }
+
+    // Clustered horizontal warm/cool viewport corridors along vertical block flanks (NOT on spires!)
+    // Feathered smoothstep edges + tasteful sodium HDR level prevent WCAG 2.3.1 strobing at 24fps.
+    let emis = v3(0.0, 0.0, 0.0)
+    if h0 > 0.50 && spire_mask < 0.25 && h_above > 0.0010 && h_above < 0.014 {
+        let floor_f = h_above * 480.0
+        let floor_i = std.f32.floor(floor_f).to_i32()
+        let floor_fr = floor_f - floor_i.to_f32()
+        let hr = pi_hash2(floor_i, ix * 17 + iy * 31, PI_STATION_SEED + 3079u32)
+        if hr > 0.74 {
+            let v_band = pi_smoothstep(0.22, 0.44, floor_fr) * pi_smoothstep(0.78, 0.56, floor_fr)
+            let coord = if pi_abs(lx) > pi_abs(lz) { fv } else { fu }
+            let h_end = pi_smoothstep(0.16, 0.32, coord) * pi_smoothstep(0.84, 0.68, coord)
+            let mask = v_band * h_end
+            if mask > 0.01 {
+                let is_cool = hr > 0.91
+                let inten = (0.065 + 0.055 * ((hr - 0.74) / 0.26)) * mask
+                emis = if is_cool { pi_scale(pi_col_viewport_cool(), inten * 0.85) }
+                       else { pi_scale(pi_col_viewport_warm(), inten) }
+            }
+        }
+    }
+
+    (d_best, h0, spire_mask, emis)
+}
+
+/// Fast, crisp architectural hull SDF combining the curved station sphere + trench cut +
+/// analytic 3D city-block boxes + slender dark-metallic radar spires.
+priv fn s02_hull_sdf(p: V3) -> f32 {
+    let r = pi_len(p)
+    let ay = pi_abs(p.y)
+    let base_r = PI_STATION_RADIUS
+
+    // Deep equatorial trench edge on the left flank (seamless handoff to Shot 03!)
+    if ay < PI_TRENCH_HALF_H {
+        let tr_floor = r - (base_r - PI_TRENCH_DEPTH)
+        let tr_wall = PI_TRENCH_HALF_H - ay
+        if r >= base_r {
+            let dr = r - base_r
+            return std.f32.sqrt(dr * dr + tr_wall * tr_wall)
+        }
+        return pi_min(tr_floor, tr_wall)
+    }
+
+    // Bounding shell shortcut: outside r > 1.044, no greeble/spire reaches higher.
+    if r > 1.044 {
+        return r - 1.036
+    }
+
+    let lon = std.f32.atan2(p.x, p.z)
+    let lat = std.f32.asin(pi_clamp(p.y / pi_max(r, 1.0e-4), -1.0, 1.0))
+    let (d_box, _bh, _sp, _em) = s02_cell_box_sdf(lon, lat, r - base_r)
+    // Conservative factor (0.78) avoids cell-boundary misses while keeping raymarch fast & sharp.
+    d_box * 0.78
+}
+
+/// Traces and shades the Shot 02 curved hull flyover using strictly shared global lighting.
+priv fn s02_trace_hull(ro: V3, rd: V3) -> (bool, f32, V3) {
+    let (bhit, bt0, bt1) = pi_ray_sphere(ro, rd, v3(0.0, 0.0, 0.0), 1.052)
+    if !bhit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let t = pi_max(0.0, bt0)
+    let t_max = bt1
+    let hit = false
+    for _step in 0..136 {
+        if t > t_max { break }
+        let p = pi_add(ro, pi_scale(rd, t))
+        let d = s02_hull_sdf(p)
+        if d < 0.00016 {
+            hit = true
+            break
+        }
+        let max_step: f32 = if pi_len(p) < 1.042 { 0.0042 } else { 0.025 }
+        t = t + pi_clamp(d * 0.80, 0.00024, max_step)
+    }
+    if !hit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let p = pi_add(ro, pi_scale(rd, t))
+    let r = pi_len(p)
+    let n_rad = pi_scale(p, 1.0 / pi_max(r, 1.0e-4))
+    let eps: f32 = 0.00024
+    let k1 = v3(1.0, -1.0, -1.0)
+    let k2 = v3(-1.0, -1.0, 1.0)
+    let k3 = v3(-1.0, 1.0, -1.0)
+    let k4 = v3(1.0, 1.0, 1.0)
+    let g = pi_add(
+        pi_add(pi_scale(k1, s02_hull_sdf(pi_add(p, pi_scale(k1, eps)))),
+               pi_scale(k2, s02_hull_sdf(pi_add(p, pi_scale(k2, eps))))),
+        pi_add(pi_scale(k3, s02_hull_sdf(pi_add(p, pi_scale(k3, eps)))),
+               pi_scale(k4, s02_hull_sdf(pi_add(p, pi_scale(k4, eps)))))
+    )
+    let n = pi_unit(g)
+
+    let lon = std.f32.atan2(p.x, p.z)
+    let lat = std.f32.asin(pi_clamp(p.y / pi_max(r, 1.0e-4), -1.0, 1.0))
+    let h_above = r - PI_STATION_RADIUS
+    let (_d0, h0, spire_mask, strip_emis) = s02_cell_box_sdf(lon, lat, h_above)
+    let in_trench = pi_abs(p.y) < (PI_TRENCH_HALF_H + 0.003)
+
+    // Multi-scale armor plate seam modulation matching shared/station.blood palette
+    let p_u = lon * 18.0
+    let p_v = lat * 20.0
+    let p_ix = std.f32.floor(p_u).to_i32()
+    let p_iy = std.f32.floor(p_v).to_i32()
+    let p_fu = p_u - std.f32.floor(p_u)
+    let p_fv = p_v - std.f32.floor(p_v)
+    let h_plate = pi_hash2(p_ix, p_iy, PI_STATION_SEED + 733u32)
+    let seam = pi_smoothstep(0.0, 0.025, p_fu) * pi_smoothstep(1.0, 0.975, p_fu)
+             * pi_smoothstep(0.0, 0.025, p_fv) * pi_smoothstep(1.0, 0.975, p_fv)
+
+    let sun = pi_sun_dir()
+    let ndl = pi_max(0.0, pi_dot(n, sun))
+    let ndl_macro = pi_dot(n_rad, sun)
+    let term_mask = pi_smoothstep(-0.02, 0.08, ndl_macro)
+
+    // Crisp long raking solar shadows cast by spires and city-block towers
+    let shadow: f32 = 1.0
+    if ndl > 0.001 && term_mask > 0.001 {
+        let s_ro = pi_add(p, pi_scale(n, 0.0007))
+        let st: f32 = 0.0012
+        for _ss in 0..42 {
+            if st > 0.24 { break }
+            let sp = pi_add(s_ro, pi_scale(sun, st))
+            if pi_len(sp) > 1.050 { break }
+            let sd = s02_hull_sdf(sp)
+            if sd < 0.00016 {
+                shadow = 0.0
+                break
+            }
+            shadow = pi_min(shadow, pi_clamp01(sd * 150.0 / pi_max(st, 0.015)))
+            st = st + pi_clamp(sd * 0.85, 0.0012, 0.008)
+        }
+    }
+
+    // Gunmetal & cool brushed titanium palette matching frozen shared/continuity.blood
+    let tone = (0.68 + 0.42 * h_plate) * (0.82 + 0.28 * h0) * (0.82 + 0.18 * seam)
+    let base_col = if in_trench {
+        pi_scale(pi_col_hull_dark(), tone)
+    } else if spire_mask > 0.75 {
+        // Dark machined metallic radar pylons silhouetted crisply against stars
+        pi_scale(pi_lerp3(pi_col_hull_dark(), pi_col_hull_mid(), 0.45), tone)
+    } else if h_above > 0.0012 {
+        pi_scale(pi_lerp3(pi_col_hull_mid(), pi_col_hull_light(), 0.58), tone)
+    } else {
+        pi_scale(pi_col_hull_light(), tone * 0.86)
+    }
+
+    let rough = 0.46 + 0.24 * h_plate
+    let metal = 0.68 + 0.18 * (if spire_mask > 0.5 { 1.0 } else { h0 })
+    let view_d = pi_scale(rd, -1.0)
+    let half_v = pi_unit(pi_add(sun, view_d))
+    let ndh = pi_max(0.0, pi_dot(n, half_v))
+    let ndv = pi_clamp(pi_dot(n, view_d), 0.001, 1.0)
+    let one_minus_ndv = pi_clamp01(1.0 - ndv)
+    let a2 = rough * rough * rough * rough
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0
+    let ggx_d = a2 / pi_max(PI_PI * denom * denom, 1.0e-4)
+    let f0 = pi_lerp3(v3(0.04, 0.04, 0.04), base_col, metal)
+    let fres = pi_lerp3(f0, v3(1.0, 1.0, 1.0), std.f32.pow(one_minus_ndv, 5.0))
+    let spec_k = pi_clamp(ggx_d * 0.14, 0.0, 0.58)
+
+    let sun_lit = pi_scale(pi_sun_radiance(), ndl * term_mask * shadow)
+    let diff = pi_mul(pi_scale(base_col, 1.0 - metal * 0.55), sun_lit)
+    let spec = pi_mul(fres, pi_scale(sun_lit, spec_k))
+
+    // Ambient occlusion deep inside block alleys & subtle cool steel bounce from sunlit adjacent towers
+    let ao = pi_clamp01(0.55 + 0.45 * pi_smoothstep(0.0, 0.009, h_above)) * (0.85 + 0.15 * seam)
+    let fill = pi_mul(base_col, pi_scale(pi_space_fill(), (1.35 + 0.85 * ndv) * ao))
+    let opp_b = pi_max(0.0, pi_dot(n, pi_fill_dir()))
+    let bounce = pi_mul(base_col, pi_scale(v3(0.09, 0.11, 0.15), opp_b * term_mask * ao * 0.45))
+
+    // Sunlit-only titanium grazing rim highlight
+    let edge_rim = std.f32.pow(one_minus_ndv, 4.0) * pi_smoothstep(-0.08, 0.35, ndl_macro)
+    let rim_col = pi_scale(v3(0.24, 0.29, 0.38), edge_rim * 0.16)
+
+    // Side-wall & shadow-side warm/cool micro-viewport strips (STRICTLY vertical walls, ZERO rooftops!)
+    let n_up_dot = pi_abs(pi_dot(n, n_rad))
+    let is_wall = pi_smoothstep(0.45, 0.18, n_up_dot)
+    let vp_strength = is_wall * (1.0 - 0.55 * shadow * ndl * term_mask)
+    let emis = if !in_trench && h_above > 0.0008 && spire_mask < 0.25 && n_up_dot < 0.45 {
+        pi_scale(strip_emis, vp_strength)
+    } else {
+        v3(0.0, 0.0, 0.0)
+    }
+
+    // Subtle amber aviation cap glint on tall radar spires (calm level, zero flash strobe)
+    if spire_mask > 0.9 && h_above > 0.018 {
+        let spire_h = 0.019 + 0.016 * ((h0 - 0.85) / 0.15)
+        let tip_d = pi_max(0.0, spire_h - h_above)
+        if tip_d < 0.00045 && n_up_dot > 0.55 {
+            emis = pi_add(emis, pi_scale(v3(1.6, 0.62, 0.22), 0.20))
+        }
+    }
+
+    (true, t, pi_add(pi_add(pi_add(diff, spec), pi_add(fill, bounce)), pi_add(rim_col, emis)))
+}
+
+/// Evaluates Shot 02 camera state for `global_frame`.
+/// Skims L→R along the curved southern-equatorial hull (`lon = -16.0° → +18.0°`), crossing the
+/// stark solar terminator (`lon = -9.5°`) and banking toward the equatorial trench lip into Shot 03.
+priv fn shot02_state(global_frame: u64) -> (V3, V3, V3, f32, f32) {
+    let (f0, f1) = pi_shot_span(PiShotId.Shot02HullFlyover)
+    let span = if f1 > f0 { (f1 - f0).to_f32() } else { 1.0 }
+    let u = pi_clamp01((global_frame.to_f32() - f0.to_f32()) / span)
+    let t_s = pi_frame_to_s(global_frame).to_f32()
+
+    // Continuous L→R forward glide (smooth cinematic speed clear of max spire tip 0.035).
+    let lon = pi_lerp(-0.28, 0.314, u)     // -16.0 deg -> +18.0 deg (matches Shot 03 entry lon!)
+    let lat = pi_lerp(-0.148, -0.048, u)   // sweeps closer to equatorial trench (-1.7 deg)
+    let alt = pi_lerp(0.062, 0.054, u)     // sweeping low hull skim safely clear of spire tips
+    let eye = s02_sph(lon, lat, PI_STATION_RADIUS + alt)
+
+    // Pitch slightly downward onto the rushing superstructure so horizon clears the overhead solar orb.
+    let look_lon = lon + 0.30
+    let look_lat = pi_lerp(lat + 0.012, -0.014, u)
+    let look_alt = pi_lerp(-0.008, -0.016, u)
+    let target = s02_sph(look_lon, look_lat, PI_STATION_RADIUS + look_alt)
+
+    // Outward local normal tilted rightward (live banking roll ~6 deg -> 13 deg into Shot 03 dive).
+    let n_up = pi_unit(eye)
+    let fwd_approx = pi_unit(pi_sub(target, eye))
+    let side_approx = pi_unit(pi_cross(fwd_approx, n_up))
+    let bank = pi_lerp(0.11, 0.22, u)
+    let world_up = pi_unit(pi_add(pi_scale(n_up, std.f32.cos(bank)), pi_scale(side_approx, std.f32.sin(bank))))
+
+    let fov_y_deg: f32 = 42.0
+    (eye, target, world_up, fov_y_deg, t_s)
+}
+
+priv fn shot02_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let (eye, target, world_up, fov_y_deg, _t_s) = shot02_state(global_frame)
+    let (right, up, fwd) = pi_camera_basis(eye, target, world_up)
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+            let (hit, _t, h_col) = s02_trace_hull(eye, rd)
+            let col = if hit { h_col } else { pi_starfield(rd) }
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s02_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    let acc: u64 = 0u64
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s02_pad4(n: u64) -> str {
+    let d3 = (n / 1000u64) % 10u64
+    let d2 = (n / 100u64) % 10u64
+    let d1 = (n / 10u64) % 10u64
+    let d0 = n % 10u64
+    if n >= 10000u64 { "$n" } else { "${d3}${d2}${d1}${d0}" }
+}
+
+priv fn shot02_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let (span_s, span_e) = pi_shot_span(PiShotId.Shot02HullFlyover)
+    let args = std.os.args()
+    let mode_frame = false
+    let mode_range = false
+    let mode_hero = false
+    let frame_f: u64 = span_s + SHOT02_HERO_OFFSET
+    let start_f: u64 = span_s
+    let end_f: u64 = span_e
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_02_hero.png"
+    let out_dir: str = "target/frames/shot_02"
+
+    // NOTE: Blood std.os.args() starts at index 0 (first CLI token, NOT argv[0]).
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            frame_f = span_s + SHOT02_HERO_OFFSET
+            w = PI_WIDTH
+            h = PI_HEIGHT
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            mode_frame = true
+            frame_f = s02_parse_u64_or(args[i + 1u64], frame_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_range = true
+            start_f = s02_parse_u64_or(args[i + 1u64], start_f)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_range = true
+            end_f = s02_parse_u64_or(args[i + 1u64], end_f)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s02_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s02_parse_u64_or(args[i + 1u64], w.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s02_parse_u64_or(args[i + 1u64], h.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_range && !mode_frame && !mode_hero {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let fp = "$out_dir/frame_${s02_pad4(f)}.png"
+                let dt = shot02_render_frame(f, w, h, fp)?
+                std.sys.Stdio.write_out("shot_02: f${f} -> $fp (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let dt = shot02_render_frame(frame_f, w, h, out_path)?
+            std.sys.Stdio.write_out("shot_02: f${frame_f} -> $out_path (${w}x${h}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_02 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_02 io error")
+            1u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        shot02_cli()
+    }
+}

@@ -1,0 +1,367 @@
+/// Primary Ignition — Shot 01: Peaceful World & Eclipse (`Shot01Approach`).
+/// Frame range derived strictly from `pi_shot_span(PiShotId.Shot01Approach)` in `shared/continuity.blood`.
+///
+/// Visual intent:
+/// - Serene forward drift toward a distant sunlit blue-and-white terrestrial world with swirling
+///   clouds, deep pelagic oceans, crisp terminator, and glowing ice-blue Rayleigh atmospheric limb.
+/// - The colossal dark curved silhouette of the battle station (including its iconic equatorial
+///   trench!) creeps across the extreme upper-left foreground (pure proximity scale — NEVER
+///   side-by-side!), eclipsing stars with razor-thin shared-sunlight metallic rim highlights,
+///   subtle cool planet-shine, and sparse warm micro-viewport clusters gleaming in deep shadow.
+/// - Unbroken L→R / forward momentum out of the cut (zero ease-to-stop) feeding Shot 02.
+/// - Global lighting (`pi_sun_dir()`, `pi_sun_radiance()`, `pi_space_fill()`), starfield
+///   (`pi_starfield()`), AgX OCIO Base Rec.1886, and global-frame-indexed 35mm grain.
+namespace bloodshot
+
+priv const SHOT01_HERO_OFFSET: u64 = 186u64 // ~7.75s into Shot 01: dramatic eclipse encroachment
+
+/// Evaluates the Shot 01 camera and actor state for `global_frame`.
+/// Returns `(eye, target, world_up, fov_y_deg, planet_c, planet_r, station_c, station_r, t_s)`.
+priv fn shot01_state(global_frame: u64) -> (V3, V3, V3, f32, V3, f32, V3, f32, f32) {
+    let (f0, f1) = pi_shot_span(PiShotId.Shot01Approach)
+    let span = if f1 > f0 { (f1 - f0).to_f32() } else { 1.0 }
+    let u = pi_clamp01((global_frame.to_f32() - f0.to_f32()) / span)
+    let t_s = pi_frame_to_s(global_frame).to_f32()
+
+    // Live forward + gentle L->R orbital glide (constant velocity + subtle push, never eases to zero).
+    let u_push = u * (0.90 + 0.10 * u)
+    let eye = pi_lerp3(v3(-0.35, -0.04, 4.45), v3(0.18, 0.03, 2.35), u_push)
+    let target = pi_lerp3(v3(0.45, -0.14, -15.0), v3(0.92, -0.10, -15.0), u_push)
+    // Gentle horizon cant giving monumental zero-g drift into Shot 02.
+    let roll_rad = pi_lerp(0.032, 0.064, u_push)
+    let world_up = pi_unit(v3(std.f32.sin(roll_rad), std.f32.cos(roll_rad), 0.0))
+    let fov_y_deg: f32 = 38.0
+
+    // Distant terrestrial world sitting serene in the center-right/lower-right deep-space distance.
+    let planet_c = v3(3.15, -0.78, -15.0)
+    let planet_r: f32 = 2.68
+
+    // Colossal foreground battle station creeping IN from extreme upper-left (pure proximity scale!).
+    // Offset tightly near camera so its curvature + equatorial trench sweep across upper-left like a moon.
+    let st_rel = pi_lerp3(v3(-1.32, 0.90, -1.18), v3(-0.96, 0.56, -1.12), u_push)
+    let station_c = pi_add(eye, st_rel)
+    let station_r: f32 = 1.0
+
+    (eye, target, world_up, fov_y_deg, planet_c, planet_r, station_c, station_r, t_s)
+}
+
+/// Traces the colossal foreground station silhouette in Shot 01 using shared `pi_station_local_sdf`
+/// and `pi_sun_dir()`, shaded with deep eclipsed dark-gunmetal armor, clean hairline panel seams,
+/// delicate cool planet-shine, sparse warm viewport clusters, and crisp sun-facing limb highlights
+/// (so the upper-left curve reads as a brooding dark moon silhouette rather than flat bright grey).
+priv fn s01_trace_eclipse_station(
+    ro: V3,
+    rd: V3,
+    center: V3,
+    radius: f32,
+    axis: V3,
+    planet_bounce_dir: V3,
+    planet_bounce_col: V3,
+) -> (bool, f32, V3) {
+    let (bhit, bt0, bt1) = pi_ray_sphere(ro, rd, center, radius * 1.06)
+    if !bhit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let ro_l = pi_scale(pi_sub(ro, center), 1.0 / radius)
+    // Tilt station slightly (-20 deg pitch) so the carved equatorial trench arcs dramatically across upper-left.
+    let t = pi_max(0.0, bt0) / radius
+    let t_max = bt1 / radius
+    let hit = false
+    for _step in 0..84 {
+        if t > t_max { break }
+        let p = pi_add(ro_l, pi_scale(rd, t))
+        // Rotate sample lightly around X for dramatic diagonal trench sweep across upper-left limb
+        let cp: f32 = 0.927
+        let sp: f32 = 0.375
+        let pr = v3(p.x, p.y * cp - p.z * sp, p.y * sp + p.z * cp)
+        let d = pi_station_local_sdf(pr, axis)
+        if d < 0.00038 {
+            hit = true
+            break
+        }
+        t = t + pi_max(d * 0.85, 0.0007)
+    }
+    if !hit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let p_l = pi_add(ro_l, pi_scale(rd, t))
+    let cp: f32 = 0.927
+    let sp: f32 = 0.375
+    let pr = v3(p_l.x, p_l.y * cp - p_l.z * sp, p_l.y * sp + p_l.z * cp)
+
+    let eps: f32 = 0.0006
+    let k1 = v3(1.0, -1.0, -1.0)
+    let k2 = v3(-1.0, -1.0, 1.0)
+    let k3 = v3(-1.0, 1.0, -1.0)
+    let k4 = v3(1.0, 1.0, 1.0)
+    let g = pi_add(
+        pi_add(pi_scale(k1, pi_station_local_sdf(pi_add(pr, pi_scale(k1, eps)), axis)),
+               pi_scale(k2, pi_station_local_sdf(pi_add(pr, pi_scale(k2, eps)), axis))),
+        pi_add(pi_scale(k3, pi_station_local_sdf(pi_add(pr, pi_scale(k3, eps)), axis)),
+               pi_scale(k4, pi_station_local_sdf(pi_add(pr, pi_scale(k4, eps)), axis)))
+    )
+    let n_r = pi_unit(g)
+    // Rotate normal back into world frame
+    let n = pi_unit(v3(n_r.x, n_r.y * cp + n_r.z * sp, -n_r.y * sp + n_r.z * cp))
+
+    let in_trench = pi_abs(pr.y) < (PI_TRENCH_HALF_H + 0.003)
+
+    // Subtle machined hairline armor plates (NO raised square brick shadows!)
+    let lon = std.f32.atan2(pr.x, pr.z)
+    let lat = std.f32.asin(pi_clamp(pr.y / pi_max(pi_len(pr), 1.0e-4), -1.0, 1.0))
+    let pu = lon * 14.0
+    let pv = lat * 20.0
+    let ix = std.f32.floor(pu).to_i32()
+    let iy = std.f32.floor(pv).to_i32()
+    let fu = pu - std.f32.floor(pu)
+    let fv = pv - std.f32.floor(pv)
+    let h_p = pi_hash2(ix, iy, PI_STATION_SEED + 211u32)
+    let seam = pi_smoothstep(0.0, 0.022, fu) * pi_smoothstep(1.0, 0.978, fu)
+             * pi_smoothstep(0.0, 0.022, fv) * pi_smoothstep(1.0, 0.978, fv)
+    // Secondary fine plate breakup
+    let su = lon * 42.0
+    let sv = lat * 58.0
+    let hs = pi_hash2(std.f32.floor(su).to_i32(), std.f32.floor(sv).to_i32(), PI_STATION_SEED + 641u32)
+    let tone = (0.68 + 0.44 * h_p) * (0.86 + 0.24 * hs) * (0.82 + 0.18 * seam)
+
+    // Deep brooding gunmetal palette (dark eclipse silhouette with crisp cool rim highlight).
+    let base_col = if in_trench {
+        pi_scale(pi_col_hull_dark(), tone * 0.55)
+    } else {
+        pi_scale(pi_lerp3(pi_col_hull_dark(), pi_col_hull_mid(), 0.24), tone)
+    }
+
+    let sun = pi_sun_dir()
+    let view_d = pi_scale(rd, -1.0)
+    let ndl = pi_max(0.0, pi_dot(n, sun))
+    let ndv = pi_clamp(pi_dot(n, view_d), 0.001, 1.0)
+    let one_minus_ndv = pi_clamp01(1.0 - ndv)
+
+    // Grazing silhouette roll-off: bulk of hull stays deep ominous eclipsed steel while the curved
+    // outer limb facing the sunlit world catches a razor-bright shared-sunlight titanium rim!
+    let limb_fres = std.f32.pow(one_minus_ndv, 3.2)
+    let body_atten = 0.055 + 0.22 * limb_fres
+    let diff = pi_mul(base_col, pi_scale(pi_sun_radiance(), ndl * body_atten))
+
+    // Crisp GGX solar rim glint strictly aligned with shared pi_sun_dir()
+    let half_v = pi_unit(pi_add(sun, view_d))
+    let ndh = pi_max(0.0, pi_dot(n, half_v))
+    let rough = 0.34 + 0.24 * h_p
+    let a2 = rough * rough * rough * rough
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0
+    let ggx = a2 / pi_max(PI_PI * denom * denom, 1.0e-4)
+    let spec = pi_scale(pi_sun_radiance(), pi_clamp(ggx * 0.045, 0.0, 0.85) * ndl * (0.25 + 0.75 * limb_fres))
+
+    // Sharp backlit-style cool titanium outer rim right along the eclipse edge
+    let rim_col = pi_scale(v3(0.46, 0.56, 0.70), std.f32.pow(one_minus_ndv, 5.2) * pi_smoothstep(0.0, 0.45, ndl) * 0.95)
+
+    // Sculpted dark-side floor + subtle blue planet-shine from the sunlit world below
+    let trench_ao = if in_trench { 0.42 } else { 1.0 }
+    let fill = pi_mul(base_col, pi_scale(pi_space_fill(), (0.72 + 0.55 * ndv) * trench_ao))
+    let p_ndl = pi_max(0.0, pi_dot(n, planet_bounce_dir))
+    let bounce = pi_mul(pi_col_hull_mid(), pi_scale(planet_bounce_col, p_ndl * trench_ao * (0.35 + 0.65 * limb_fres)))
+
+    // Sparse clustered warm horizontal micro-viewport corridors gleaming in the eclipsed hull shadow
+    let emis = v3(0.0, 0.0, 0.0)
+    if in_trench {
+        let bay_u = (lon + PI_PI) / PI_TAU * 120.0
+        let bay_i = std.f32.floor(bay_u).to_i32()
+        let bay_f = bay_u - bay_i.to_f32()
+        let deck_v = ((pr.y / PI_TRENCH_HALF_H) * 0.5 + 0.5) * 4.0
+        let deck_i = std.f32.floor(deck_v).to_i32()
+        let deck_f = deck_v - deck_i.to_f32()
+        let hb = pi_hash2(bay_i, deck_i, PI_STATION_SEED + 77u32)
+        if hb > 0.76 && bay_f > 0.18 && bay_f < 0.82 && deck_f > 0.36 && deck_f < 0.64 {
+            let is_cool = hb > 0.92
+            let inten = 0.75 + 0.85 * ((hb - 0.76) / 0.24)
+            emis = if is_cool { pi_scale(pi_col_viewport_cool(), inten * 0.7) }
+                   else { pi_scale(pi_col_viewport_warm(), inten) }
+        }
+    } else if h_p > 0.68 && fu > 0.12 && fu < 0.88 && fv > 0.12 && fv < 0.88 {
+        let row_f = fv * 8.0
+        let row_i = std.f32.floor(row_f).to_i32()
+        let row_fr = row_f - row_i.to_f32()
+        let hr = pi_hash2(row_i, ix * 19 + iy * 37, PI_STATION_SEED + 613u32)
+        if hr > 0.74 && row_fr > 0.42 && row_fr < 0.58 {
+            let pane_f = fu * 12.0
+            let pane_fr = pane_f - std.f32.floor(pane_f)
+            if pane_fr > 0.22 && pane_fr < 0.78 {
+                let is_cool = hr > 0.93
+                let inten = 0.45 + 0.65 * ((hr - 0.74) / 0.26)
+                emis = if is_cool { pi_scale(pi_col_viewport_cool(), inten * 0.65) }
+                       else { pi_scale(pi_col_viewport_warm(), inten) }
+            }
+        }
+    }
+
+    let color = pi_add(pi_add(pi_add(diff, spec), pi_add(fill, bounce)), pi_add(rim_col, emis))
+    (true, t * radius, color)
+}
+
+priv fn shot01_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let (eye, target, world_up, fov_y_deg, planet_c, planet_r, station_c, station_r, t_s) = shot01_state(global_frame)
+    let (right, up, fwd) = pi_camera_basis(eye, target, world_up)
+    let axis = pi_dish_axis()
+
+    // Subtle cool blue planet-shine lifting the dark shadowed belly of the looming station.
+    let bounce_dir = pi_unit(pi_sub(planet_c, station_c))
+    let bounce_col = v3(0.032, 0.068, 0.135)
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+    let impact_zero = v3(0.0, 1.0, 0.0)
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+
+            let col = pi_starfield(rd)
+            let t_occ: f32 = 1.0e9
+
+            // Distant pristine terrestrial planet + clouds + ice-blue Rayleigh atmospheric limb.
+            let (p_hit, p_t, p_col) = pi_trace_planet(
+                eye, rd, planet_c, planet_r, t_s, impact_zero, 0.0, 0.0
+            )
+            if p_hit {
+                col = p_col
+                t_occ = p_t
+            } else {
+                col = pi_add(col, p_col)
+            }
+
+            // Extreme foreground dark eclipsed station silhouette (occludes planet & stars cleanly).
+            let (s_hit, s_t, s_col) = s01_trace_eclipse_station(
+                eye, rd, station_c, station_r, axis, bounce_dir, bounce_col
+            )
+            if s_hit && s_t < t_occ {
+                col = s_col
+            }
+
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    // Locked AgX Base Rec.1886 pipeline with global_frame grain indexing (NEVER local frame 0!).
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s01_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    let acc: u64 = 0u64
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s01_pad4(n: u64) -> str {
+    let d3 = (n / 1000u64) % 10u64
+    let d2 = (n / 100u64) % 10u64
+    let d1 = (n / 10u64) % 10u64
+    let d0 = n % 10u64
+    if n >= 10000u64 { "$n" } else { "${d3}${d2}${d1}${d0}" }
+}
+
+priv fn shot01_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let (span_s, span_e) = pi_shot_span(PiShotId.Shot01Approach)
+    let args = std.os.args()
+    let mode_frame = false
+    let mode_range = false
+    let mode_hero = false
+    let frame_f: u64 = span_s + SHOT01_HERO_OFFSET
+    let start_f: u64 = span_s
+    let end_f: u64 = span_e
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_01_hero.png"
+    let out_dir: str = "target/frames/shot_01"
+
+    // NOTE: Blood std.os.args() starts at index 0 (first CLI token, NOT argv[0]).
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            frame_f = span_s + SHOT01_HERO_OFFSET
+            w = PI_WIDTH
+            h = PI_HEIGHT
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            mode_frame = true
+            frame_f = s01_parse_u64_or(args[i + 1u64], frame_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_range = true
+            start_f = s01_parse_u64_or(args[i + 1u64], start_f)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_range = true
+            end_f = s01_parse_u64_or(args[i + 1u64], end_f)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s01_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s01_parse_u64_or(args[i + 1u64], w.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s01_parse_u64_or(args[i + 1u64], h.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_range && !mode_frame && !mode_hero {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let fp = "$out_dir/frame_${s01_pad4(f)}.png"
+                let dt = shot01_render_frame(f, w, h, fp)?
+                std.sys.Stdio.write_out("shot_01: f${f} -> $fp (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let dt = shot01_render_frame(frame_f, w, h, out_path)?
+            std.sys.Stdio.write_out("shot_01: f${frame_f} -> $out_path (${w}x${h}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_01 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_01 io error")
+            1u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        shot01_cli()
+    }
+}

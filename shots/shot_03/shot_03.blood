@@ -1,0 +1,495 @@
+/// Primary Ignition — Shot 03: The Equatorial Trench (`Shot03TrenchDive`).
+/// Frame range derived strictly from `pi_shot_span(PiShotId.Shot03TrenchDive)` in `shared/continuity.blood`.
+///
+/// Visual intent:
+/// - Continuous forward bank diving DOWN from the curved hull lip into the towering armored
+///   equatorial canyon (`PI_TRENCH_HALF_H = 0.030`, `PI_TRENCH_DEPTH = 0.064`).
+/// - Heavy stepped canyon walls, vertical armored buttresses, cross-span overhead gantry arches,
+///   horizontal conduit ledges, and glowing recessed warm/cool docking-bay strips far below.
+/// - Razor-sharp diagonal shadow planes driven strictly by shared `pi_sun_dir()`.
+/// - Live L→R forward glide IN (from Shot 02) and OUT (pulling up over the northern trench lip
+///   right into Shot 04's dish crane reveal).
+/// - Global-frame-indexed 35mm grain via `pi_post_and_tonemap_agx(..., global_frame, 0.0)`.
+namespace bloodshot
+
+priv const SHOT03_HERO_OFFSET: u64 = 168u64 // Deep canyon run (~35.0s)
+
+/// Converts spherical `(lon_rad, y_coord, r_cyl)` where `lon=0` is `+Z` front face and increasing `lon`
+/// moves L→R (`+X`) along the equator into station-local Cartesian `V3`.
+priv fn s03_pos(lon: f32, y_lat: f32, r_sphere: f32) -> V3 {
+    let rc = std.f32.sqrt(pi_max(r_sphere * r_sphere - y_lat * y_lat, 0.01))
+    v3(rc * std.f32.sin(lon), y_lat, rc * std.f32.cos(lon))
+}
+
+/// Returns `(d_sdf, mat_tag)` in local station units:
+///   mat_tag: 0 = outer rim hull, 1 = trench wall/ledge, 2 = buttress/gantry, 3 = canyon floor bay
+priv fn s03_trench_sdf_mat(p: V3) -> (f32, i32) {
+    let r = pi_len(p)
+    let ay = pi_abs(p.y)
+    let floor_r = PI_STATION_RADIUS - PI_TRENCH_DEPTH // 0.936
+    let h_alt = r - floor_r                            // 0.0 at floor, 0.064 at outer hull rim
+    let lon = std.f32.atan2(p.x, p.z)
+
+    // Base sphere outside trench lip (|y| >= PI_TRENCH_HALF_H)
+    let d_outer = pi_max(r - PI_STATION_RADIUS, PI_TRENCH_HALF_H - ay)
+
+    // Base interior canyon void (bounded by floor r=0.936 and vertical walls y=+/-0.030).
+    // Above the rim (r >= 1.0, |y| < 0.030), return exact distance to rim corner so sky rays never false-hit.
+    let d_floor = r - floor_r
+    let d_wall = PI_TRENCH_HALF_H - ay
+    let d_canyon = if ay >= PI_TRENCH_HALF_H {
+        d_outer
+    } else if r >= PI_STATION_RADIUS {
+        let dr = r - PI_STATION_RADIUS
+        std.f32.sqrt(dr * dr + d_wall * d_wall)
+    } else {
+        pi_min(d_floor, d_wall)
+    }
+
+    let mat: i32 = if ay >= PI_TRENCH_HALF_H || r >= PI_STATION_RADIUS { 0 }
+                   else if d_floor < d_wall { 3 }
+                   else { 1 }
+
+    // Only evaluate heavy canyon ribs/buttresses/gantries near the trench envelope for speed.
+    if ay < 0.040 && r < 1.018 && r > 0.928 {
+        // 1. Stepped horizontal bulkhead ledges along both canyon walls
+        let step_a = if h_alt > 0.014 { 0.0028 } else { 0.0 }
+        let step_b = if h_alt > 0.030 { 0.0026 } else { 0.0 }
+        let step_c = if h_alt > 0.048 { 0.0024 } else { 0.0 }
+        let wall_inset = PI_TRENCH_HALF_H - (0.0025 + step_a * 0.45 - step_b * 0.15 + step_c * 0.25)
+        let d_ledge = pi_max(wall_inset - ay, r - PI_STATION_RADIUS)
+        if ay < PI_TRENCH_HALF_H && d_ledge < d_canyon {
+            d_canyon = d_ledge
+            mat = 1
+        }
+
+        // 2. Major repeating vertical armored buttresses spaced along the canyon walls (~1.9 km apart)
+        let rib_period: f32 = 0.024
+        let rib_idx = std.f32.floor(lon / rib_period + 0.5)
+        let rib_local = lon - rib_idx * rib_period
+        let rib_h = pi_hash2(rib_idx.to_i32(), if p.y > 0.0 { 1 } else { -1 }, PI_STATION_SEED + 4111u32)
+        let rib_half_w = 0.0026 + 0.0022 * rib_h
+        let rib_protrude = 0.0052 + 0.0046 * rib_h
+        let d_rib_s = pi_abs(rib_local) - rib_half_w
+        let d_rib_y = (PI_TRENCH_HALF_H - rib_protrude) - ay
+        let d_rib_top = h_alt - (0.056 + 0.005 * rib_h)
+        let d_rib = pi_max(d_rib_s, pi_max(d_rib_y, d_rib_top))
+        if d_rib < d_canyon {
+            d_canyon = d_rib
+            mat = 2
+        }
+
+        // 3. Secondary mechanical pipe conduits / cooling risers tucked along lower canyon walls
+        let sub_period: f32 = 0.008
+        let sub_idx = std.f32.floor(lon / sub_period + 0.5)
+        let sub_local = lon - sub_idx * sub_period
+        let sub_hs = pi_hash2(sub_idx.to_i32(), if p.y > 0.0 { 3 } else { -3 }, PI_STATION_SEED + 4903u32)
+        if sub_hs > 0.42 {
+            let d_sub_s = pi_abs(sub_local) - 0.0011
+            let d_sub_y = (PI_TRENCH_HALF_H - 0.0068) - ay
+            let d_sub_top = h_alt - (0.028 + 0.020 * sub_hs)
+            let d_sub = pi_max(d_sub_s, pi_max(d_sub_y, d_sub_top))
+            if d_sub < d_canyon {
+                d_canyon = d_sub
+                mat = 2
+            }
+        }
+
+        // 4. Floor central reactor spine + cross-deck docking bays deep below
+        if h_alt < 0.016 {
+            let spine_w = 0.0045
+            let d_spine = pi_max(pi_abs(p.y) - spine_w, h_alt - 0.0055)
+            if d_spine < d_canyon {
+                d_canyon = d_spine
+                mat = 2
+            }
+            let bay_period: f32 = 0.036
+            let bay_idx = std.f32.floor(lon / bay_period + 0.5)
+            let bay_loc = lon - bay_idx * bay_period
+            let bh = pi_hash2(bay_idx.to_i32(), 77, PI_STATION_SEED + 5209u32)
+            if bh > 0.35 {
+                let d_bx = pi_abs(bay_loc) - 0.0048
+                let d_by = pi_abs(p.y) - 0.016
+                let d_bz = h_alt - (0.0075 + 0.0060 * bh)
+                let d_box = pi_max(d_bx, pi_max(d_by, d_bz))
+                if d_box < d_canyon {
+                    d_canyon = d_box
+                    mat = 3
+                }
+            }
+        }
+
+        // 5. Monumental overhead cross-trench gantry arches / stabilizer spans whipping past overhead
+        let g_period: f32 = 0.092
+        let g_phase: f32 = lon - 0.040
+        let g_idx = std.f32.floor(g_phase / g_period + 0.5)
+        let g_loc = g_phase - g_idx * g_period
+        let gh = pi_hash2(g_idx.to_i32(), 19, PI_STATION_SEED + 6131u32)
+        if gh > 0.25 {
+            let d_gs = pi_abs(g_loc) - (0.0032 + 0.0018 * gh)
+            let d_gh = pi_abs(h_alt - 0.056) - 0.0036
+            let d_gy = ay - (PI_TRENCH_HALF_H + 0.002)
+            let d_gantry = pi_max(d_gs, pi_max(d_gh, d_gy))
+            if d_gantry < d_canyon {
+                d_canyon = d_gantry
+                mat = 2
+            }
+        }
+    }
+
+    (d_canyon * 0.72, mat)
+}
+
+priv fn s03_trench_sdf(p: V3) -> f32 {
+    let (d, _m) = s03_trench_sdf_mat(p)
+    d
+}
+
+/// Evaluates recessed glowing docking-bay strips and warm/cool corridor lights deep in the canyon.
+priv fn s03_emissive(p: V3, mat: i32) -> V3 {
+    let r = pi_len(p)
+    let h_alt = r - (PI_STATION_RADIUS - PI_TRENCH_DEPTH)
+    let lon = std.f32.atan2(p.x, p.z)
+    let ay = pi_abs(p.y)
+
+    let emis = v3(0.0, 0.0, 0.0)
+
+    // Glowing recessed docking-bay strips along the canyon floor (far below camera!)
+    if h_alt < 0.012 && mat == 3 {
+        let lane_u = lon * 140.0
+        let lane_i = std.f32.floor(lane_u).to_i32()
+        let lane_f = lane_u - std.f32.floor(lane_u)
+        let row_v = (p.y + PI_TRENCH_HALF_H) * 190.0
+        let row_i = std.f32.floor(row_v).to_i32()
+        let row_f = row_v - std.f32.floor(row_v)
+        let h = pi_hash2(lane_i, row_i, PI_STATION_SEED + 7121u32)
+        if h > 0.66 && lane_f > 0.18 && lane_f < 0.82 && row_f > 0.34 && row_f < 0.66 {
+            let l_soft = pi_smoothstep(0.18, 0.32, lane_f) * pi_smoothstep(0.82, 0.68, lane_f)
+            let r_soft = pi_smoothstep(0.34, 0.46, row_f) * pi_smoothstep(0.66, 0.54, row_f)
+            let is_cool = h > 0.86
+            let inten = (0.28 + 0.26 * ((h - 0.66) / 0.34)) * l_soft * r_soft
+            emis = if is_cool { pi_scale(pi_col_viewport_cool(), inten) }
+                   else { pi_scale(pi_col_viewport_warm(), inten) }
+        }
+    }
+
+    // Horizontal recessed control slits tucked inside the stepped canyon walls
+    if ay > 0.020 && mat == 1 {
+        let deck_f = h_alt * 185.0
+        let deck_i = std.f32.floor(deck_f).to_i32()
+        let deck_fr = deck_f - deck_i.to_f32()
+        let bay_f = lon * 92.0
+        let bay_i = std.f32.floor(bay_f).to_i32()
+        let bay_fr = bay_f - bay_i.to_f32()
+        let side_s = if p.y > 0.0 { 11 } else { -11 }
+        let hb = pi_hash2(bay_i, deck_i * 7 + side_s, PI_STATION_SEED + 8219u32)
+        if hb > 0.74 && deck_fr > 0.36 && deck_fr < 0.64 && bay_fr > 0.16 && bay_fr < 0.84 {
+            let d_soft = pi_smoothstep(0.36, 0.48, deck_fr) * pi_smoothstep(0.64, 0.52, deck_fr)
+            let b_soft = pi_smoothstep(0.16, 0.30, bay_fr) * pi_smoothstep(0.84, 0.70, bay_fr)
+            let is_cool = hb > 0.90
+            let inten = (0.24 + 0.22 * ((hb - 0.74) / 0.26)) * d_soft * b_soft
+            emis = if is_cool { pi_scale(pi_col_viewport_cool(), inten * 0.9) }
+                   else { pi_scale(pi_col_viewport_warm(), inten) }
+        }
+    }
+
+    emis
+}
+
+/// Traces Shot 03 equatorial canyon with crisp diagonal self-shadow raymarch from `pi_sun_dir()`.
+priv fn s03_trace_trench(ro: V3, rd: V3) -> (bool, f32, V3) {
+    let (bhit, bt0, bt1) = pi_ray_sphere(ro, rd, v3(0.0, 0.0, 0.0), 1.036)
+    if !bhit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let t = pi_max(0.0, bt0)
+    let t_max = bt1
+    let hit = false
+    let mat: i32 = 0
+    for _step in 0..124 {
+        if t > t_max { break }
+        let p = pi_add(ro, pi_scale(rd, t))
+        let (d, m) = s03_trench_sdf_mat(p)
+        if d < 0.00016 {
+            hit = true
+            mat = m
+            break
+        }
+        t = t + pi_max(d * 0.86, 0.00028)
+    }
+    if !hit { return (false, 1.0e9, v3(0.0, 0.0, 0.0)) }
+
+    let p = pi_add(ro, pi_scale(rd, t))
+    let r = pi_len(p)
+    let h_alt = r - (PI_STATION_RADIUS - PI_TRENCH_DEPTH)
+    let eps: f32 = 0.00024
+    let k1 = v3(1.0, -1.0, -1.0)
+    let k2 = v3(-1.0, -1.0, 1.0)
+    let k3 = v3(-1.0, 1.0, -1.0)
+    let k4 = v3(1.0, 1.0, 1.0)
+    let g = pi_add(
+        pi_add(pi_scale(k1, s03_trench_sdf(pi_add(p, pi_scale(k1, eps)))),
+               pi_scale(k2, s03_trench_sdf(pi_add(p, pi_scale(k2, eps))))),
+        pi_add(pi_scale(k3, s03_trench_sdf(pi_add(p, pi_scale(k3, eps)))),
+               pi_scale(k4, s03_trench_sdf(pi_add(p, pi_scale(k4, eps)))))
+    )
+    let n = pi_unit(g)
+    let n_rad = pi_scale(p, 1.0 / pi_max(r, 1.0e-4))
+
+    let sun = pi_sun_dir()
+    let ndl = pi_max(0.0, pi_dot(n, sun))
+    let ndl_macro = pi_dot(n_rad, sun)
+    let term_mask = pi_smoothstep(-0.02, 0.08, ndl_macro)
+
+    // Stark diagonal shadow planes cast across canyon walls & floor by trench lip, buttresses, and gantries!
+    let shadow: f32 = 1.0
+    if ndl > 0.001 && term_mask > 0.001 {
+        let s_ro = pi_add(p, pi_scale(n, 0.0008))
+        let st: f32 = 0.0010
+        for _ss in 0..48 {
+            if st > 0.24 { break }
+            let sp = pi_add(s_ro, pi_scale(sun, st))
+            if pi_len(sp) > 1.032 { break }
+            let sd = s03_trench_sdf(sp)
+            if sd < 0.00016 {
+                shadow = 0.0
+                break
+            }
+            shadow = pi_min(shadow, pi_clamp01(sd * 145.0 / pi_max(st, 0.012)))
+            st = st + pi_max(sd * 0.85, 0.0011)
+        }
+    }
+
+    // Panel variation matching frozen shared/continuity.blood gunmetal/titanium palette
+    let lon = std.f32.atan2(p.x, p.z)
+    let p_u = lon * 84.0
+    let p_v = (if mat == 3 { p.y } else { h_alt }) * 120.0
+    let hp = pi_hash2(std.f32.floor(p_u).to_i32(), std.f32.floor(p_v).to_i32(), PI_STATION_SEED + 9001u32)
+    let fu = p_u - std.f32.floor(p_u)
+    let fv = p_v - std.f32.floor(p_v)
+    let seam = pi_smoothstep(0.0, 0.04, fu) * pi_smoothstep(1.0, 0.96, fu)
+             * pi_smoothstep(0.0, 0.04, fv) * pi_smoothstep(1.0, 0.96, fv)
+
+    let tone = (0.72 + 0.38 * hp) * (0.86 + 0.14 * seam)
+    let base_col = if mat == 0 {
+        pi_scale(pi_col_hull_mid(), tone * 0.64)
+    } else if mat == 2 {
+        pi_scale(pi_lerp3(pi_col_hull_dark(), pi_col_hull_mid(), 0.72), tone)
+    } else if mat == 3 {
+        pi_scale(pi_col_hull_dark(), tone * 0.86)
+    } else {
+        pi_scale(pi_col_hull_mid(), tone * 0.78)
+    }
+
+    let rough = 0.38 + 0.24 * hp
+    let metal = if mat == 2 { 0.84 } else { 0.72 }
+    let view_d = pi_scale(rd, -1.0)
+    let half_v = pi_unit(pi_add(sun, view_d))
+    let ndh = pi_max(0.0, pi_dot(n, half_v))
+    let ndv = pi_clamp(pi_dot(n, view_d), 0.001, 1.0)
+    let one_minus_ndv = pi_clamp01(1.0 - ndv)
+    let a2 = rough * rough * rough * rough
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0
+    let ggx_d = a2 / pi_max(PI_PI * denom * denom, 1.0e-4)
+    let f0 = pi_lerp3(v3(0.04, 0.04, 0.04), base_col, metal)
+    let fres = pi_lerp3(f0, v3(1.0, 1.0, 1.0), std.f32.pow(one_minus_ndv, 5.0))
+    let spec_k = pi_clamp(ggx_d * 0.24, 0.0, 1.25)
+
+    let sun_lit = pi_scale(pi_sun_radiance(), ndl * term_mask * shadow)
+    let diff = pi_mul(pi_scale(base_col, 1.0 - metal * 0.55), sun_lit)
+    let spec = pi_mul(fres, pi_scale(sun_lit, spec_k))
+
+    // Depth-dependent canyon ambient occlusion + secondary solar bounce off the sunlit canyon wall
+    // (keeps stark diagonal shadow blade while lifting shadowed buttresses out of crushed black!)
+    let depth_ao = pi_clamp01(0.46 + 0.54 * pi_smoothstep(0.0, 0.060, h_alt)) * (0.86 + 0.14 * seam)
+    let fill = pi_mul(base_col, pi_scale(pi_space_fill(), (1.15 + 0.95 * ndv) * depth_ao))
+    let wall_bounce_dir = pi_unit(v3(0.18, -0.94, 0.28))
+    let b_nd = pi_max(0.0, pi_dot(n, wall_bounce_dir))
+    let bounce_c = pi_mul(base_col, pi_scale(v3(0.24, 0.28, 0.36), b_nd * term_mask * depth_ao * 0.95))
+
+    // Subtle cool metallic grazing bounce from trench sky slot
+    let sky_rim = std.f32.pow(one_minus_ndv, 3.6) * pi_smoothstep(-0.15, 0.50, pi_dot(n, n_rad))
+    let rim_col = pi_scale(v3(0.22, 0.29, 0.42), sky_rim * 0.30 * depth_ao)
+
+    let emis = s03_emissive(p, mat)
+    let vp_mix = 1.0 - 0.50 * shadow * ndl * term_mask
+
+    (true, t, pi_add(pi_add(pi_add(diff, spec), pi_add(fill, bounce_c)), pi_add(rim_col, pi_scale(emis, vp_mix))))
+}
+
+/// Evaluates Shot 03 camera state for `global_frame`.
+/// Enters from Shot 02 (`lon = 0.314`, `18°`), dives hard down into the armored canyon (`r = 0.968`),
+/// sweeps L→R under overhead gantry arches, then banks upward past the northern trench lip (`y > +0.015`)
+/// to flow seamlessly into Shot 04's rising dish reveal!
+priv fn shot03_state(global_frame: u64) -> (V3, V3, V3, f32, f32) {
+    let (f0, f1) = pi_shot_span(PiShotId.Shot03TrenchDive)
+    let span = if f1 > f0 { (f1 - f0).to_f32() } else { 1.0 }
+    let u = pi_clamp01((global_frame.to_f32() - f0.to_f32()) / span)
+    let t_s = pi_frame_to_s(global_frame).to_f32()
+
+    // Continuous L→R forward glide along the equator (constant angular speed = zero dead stop!).
+    let lon = pi_lerp(0.314, 0.785, u) // +18.0 deg -> +45.0 deg
+
+    // Dive smoothly down into canyon, skim deep mid-canyon (r=0.962 at f840), climb cleanly over final gantry toward Shot 04.
+    let dive_bell = std.f32.sin(u * PI_PI) // 0 at ends, 1 deep mid-shot
+    let r_cam = 1.018 - 0.056 * dive_bell  // 1.018 -> 0.962 -> 1.018
+    let y_cam = pi_lerp(-0.014, 0.018, u) + 0.004 * std.f32.sin(u * PI_TAU)
+    let eye = s03_pos(lon, y_cam, r_cam)
+
+    // Aim forward-and-down into the trench canyon, lifting slightly toward the northern rim on exit.
+    let look_lon = lon + 0.145
+    let look_r = pi_lerp(0.962, 1.004, u) - 0.018 * dive_bell
+    let look_y = pi_lerp(-0.002, 0.012, u)
+    let target = s03_pos(look_lon, look_y, look_r)
+
+    // Strong banking roll diving in (~15 deg) tapering dynamically into a rising turn (~6 deg) out.
+    let n_up = pi_unit(eye)
+    let fwd_approx = pi_unit(pi_sub(target, eye))
+    let side_approx = pi_unit(pi_cross(fwd_approx, n_up))
+    let bank = pi_lerp(0.26, 0.09, u)
+    let world_up = pi_unit(pi_add(pi_scale(n_up, std.f32.cos(bank)), pi_scale(side_approx, std.f32.sin(bank))))
+
+    let fov_y_deg: f32 = 48.0
+    (eye, target, world_up, fov_y_deg, t_s)
+}
+
+priv fn shot03_render_frame(global_frame: u64, w: u32, h: u32, out_path: str) -> f64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let t0 = std.sys.Clock.now()
+    let (eye, target, world_up, fov_y_deg, _t_s) = shot03_state(global_frame)
+    let (right, up, fwd) = pi_camera_basis(eye, target, world_up)
+
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let hdr: Vec<f32> = Vec.filled(wu * hu * 3u64, 0.0)
+
+    for y in 0..hu {
+        let py = y.to_f32()
+        for x in 0..wu {
+            let px = x.to_f32()
+            let rd = pi_camera_ray(px, py, wf, hf, fov_y_deg, right, up, fwd)
+            let (hit, _t, t_col) = s03_trace_trench(eye, rd)
+            let col = if hit { t_col } else { pi_starfield(rd) }
+            let idx = (y * wu + x) * 3u64
+            hdr[idx] = col.x
+            hdr[idx + 1u64] = col.y
+            hdr[idx + 2u64] = col.z
+        }
+    }
+
+    let rgb = pi_post_and_tonemap_agx(hdr.view_of(), w, h, global_frame, 0.0)
+    pi_write_png_rgb(out_path, w, h, rgb.view_of())?
+    let t1 = std.sys.Clock.now()
+    (t1 - t0).to_f64() / 1_000_000_000.0
+}
+
+priv fn s03_parse_u64_or(s: str, fallback: u64) -> u64 {
+    let bs = std.bytes.of_str(s)
+    if bs.len() == 0u64 { return fallback }
+    let acc: u64 = 0u64
+    for j in 0..bs.len() {
+        let c = bs[j]
+        if c < 48u8 || c > 57u8 { return fallback }
+        acc = acc * 10u64 + (c - 48u8).to_u64()
+    }
+    acc
+}
+
+priv fn s03_pad4(n: u64) -> str {
+    let d3 = (n / 1000u64) % 10u64
+    let d2 = (n / 100u64) % 10u64
+    let d1 = (n / 10u64) % 10u64
+    let d0 = n % 10u64
+    if n >= 10000u64 { "$n" } else { "${d3}${d2}${d1}${d0}" }
+}
+
+priv fn shot03_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let (span_s, span_e) = pi_shot_span(PiShotId.Shot03TrenchDive)
+    let args = std.os.args()
+    let mode_frame = false
+    let mode_range = false
+    let mode_hero = false
+    let frame_f: u64 = span_s + SHOT03_HERO_OFFSET
+    let start_f: u64 = span_s
+    let end_f: u64 = span_e
+    let step_f: u64 = 1u64
+    let w: u32 = PI_WIDTH
+    let h: u32 = PI_HEIGHT
+    let out_path: str = "target/stills/shot_03_hero.png"
+    let out_dir: str = "target/frames/shot_03"
+
+    // NOTE: Blood std.os.args() starts at index 0 (first CLI token, NOT argv[0]).
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--hero" {
+            mode_hero = true
+            frame_f = span_s + SHOT03_HERO_OFFSET
+            w = PI_WIDTH
+            h = PI_HEIGHT
+            i = i + 1u64
+        } else if a == "--frame" && i + 1u64 < args.len() {
+            mode_frame = true
+            frame_f = s03_parse_u64_or(args[i + 1u64], frame_f)
+            i = i + 2u64
+        } else if a == "--start" && i + 1u64 < args.len() {
+            mode_range = true
+            start_f = s03_parse_u64_or(args[i + 1u64], start_f)
+            i = i + 2u64
+        } else if a == "--end" && i + 1u64 < args.len() {
+            mode_range = true
+            end_f = s03_parse_u64_or(args[i + 1u64], end_f)
+            i = i + 2u64
+        } else if a == "--step" && i + 1u64 < args.len() {
+            step_f = s03_parse_u64_or(args[i + 1u64], 1u64)
+            if step_f == 0u64 { step_f = 1u64 }
+            i = i + 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = s03_parse_u64_or(args[i + 1u64], w.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = s03_parse_u64_or(args[i + 1u64], h.to_u64()).to_u32()
+            i = i + 2u64
+        } else if a == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else if a == "--out-dir" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        if mode_range && !mode_frame && !mode_hero {
+            std.sys.Fs.make_dir_all(out_dir)?
+            let f = start_f
+            while f < end_f {
+                let fp = "$out_dir/frame_${s03_pad4(f)}.png"
+                let dt = shot03_render_frame(f, w, h, fp)?
+                std.sys.Stdio.write_out("shot_03: f${f} -> $fp (${w}x${h}) in ${dt}s\n")?
+                f = f + step_f
+            }
+        } else {
+            let dt = shot03_render_frame(frame_f, w, h, out_path)?
+            std.sys.Stdio.write_out("shot_03: f${frame_f} -> $out_path (${w}x${h}) in ${dt}s\n")?
+        }
+        0u8
+    } catch {
+        Error { detail, .. } => {
+            std.sys.Stdio.eprintln("shot_03 error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("shot_03 io error")
+            1u8
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { FilmHost } {
+        shot03_cli()
+    }
+}
