@@ -1,0 +1,581 @@
+/// Primary Ignition — Single Continuous Master Soundtrack Renderer (`48 kHz`, stereo, `140.000 s`).
+/// Strictly synced to `shared/continuity.blood` `pi_shot_span(...)` and `shared/audio_palette.blood` `PI_CUE_*`.
+/// Zero human voice, zero dialogue, zero ambience resets across cuts.
+/// Enforces exact 500 ms pure digital vacuum silence (`88.500s..89.000s`, `f2124..f2135`).
+/// Masters once via `bloodshot.pi_master_soundtrack()` (BS.1770-4 `-14.0 LUFS`, `-1.0 dBTP`).
+namespace bloodshot.pi_audio
+
+/// Deterministic signed noise in `[-1, 1]` from sample index and seed.
+priv fn noise(idx: u64, seed: u32) -> f64 {
+    let h = bloodshot.pi_hash_f32(
+        idx.to_u32().wrapping_mul(747796405u32) ^ seed.wrapping_mul(2891336453u32)
+    )
+    h.to_f64() * 2.0 - 1.0
+}
+
+priv fn db_lin(db: f32) -> f64 {
+    std.f64.pow(10.0, db.to_f64() / 20.0)
+}
+
+priv fn add_lr(mut tr: audio.sfx.Track, frame: u64, l: f64, r: f64) {
+    if frame >= tr.frames() { return }
+    let idx = frame * 2u64
+    tr.samples[idx] = (tr.samples[idx].to_f64() + l).to_f32()
+    tr.samples[idx + 1u64] = (tr.samples[idx + 1u64].to_f64() + r).to_f32()
+}
+
+priv fn sec_to_frame(s: f64, sr: f64, max_f: u64) -> u64 {
+    if s <= 0.0 { return 0u64 }
+    let f = (s * sr).to_u64()
+    if f > max_f { max_f } else { f }
+}
+
+/// Soft cosine taper down to exact zero across `[start_s, end_s]`.
+priv fn taper_out(mut tr: audio.sfx.Track, start_s: f64, end_s: f64) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    if e_f <= s_f { return }
+    let span = (e_f - s_f).to_f64()
+    for i in s_f..e_f {
+        let u = (i - s_f).to_f64() / span
+        let g = (0.5 * (1.0 + std.f64.cos(u * 3.141592653589793))).to_f32()
+        let idx = i * 2u64
+        tr.samples[idx] = tr.samples[idx] * g
+        tr.samples[idx + 1u64] = tr.samples[idx + 1u64] * g
+    }
+    for i in e_f..max_f {
+        let idx = i * 2u64
+        tr.samples[idx] = 0.0
+        tr.samples[idx + 1u64] = 0.0
+    }
+}
+
+/// Soft cosine taper down to zero strictly inside `[start_s, end_s]` without touching samples after `end_s`.
+priv fn taper_window_end(mut tr: audio.sfx.Track, start_s: f64, end_s: f64) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    if e_f <= s_f { return }
+    let span = (e_f - s_f).to_f64()
+    for i in s_f..e_f {
+        let u = (i - s_f).to_f64() / span
+        let g = (0.5 * (1.0 + std.f64.cos(u * 3.141592653589793))).to_f32()
+        let idx = i * 2u64
+        tr.samples[idx] = tr.samples[idx] * g
+        tr.samples[idx + 1u64] = tr.samples[idx + 1u64] * g
+    }
+}
+
+/// Subtle grazing hull air-rush / metallic Doppler bed for Shot 02 surface flyover.
+priv fn add_hull_flyover_rush(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    if e_f <= s_f { return }
+    let span = (e_f - s_f).to_f64()
+    let g = db_lin(level_db)
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    let ph: f64 = 0.0
+    for i in s_f..e_f {
+        let u = (i - s_f).to_f64() / span
+        let env = std.f64.sin(u * 3.141592653589793)
+        let env2 = env * env
+        let coeff = 0.02 + 0.055 * env
+        let nl = noise(i, 401u32)
+        let nr = noise(i, 419u32)
+        lp_l = lp_l + coeff * (nl - lp_l)
+        lp_r = lp_r + coeff * (nr - lp_r)
+        // Very faint sweeping metallic hum matching L->R surface parallax
+        let f = 68.0 + 18.0 * std.f64.sin(u * 3.141592653589793)
+        ph = ph + f / sr
+        let hum = std.f64.sin(ph * 6.283185307) * 0.22
+        let pan = -0.55 + 1.10 * u
+        let pl = 0.5 - pan * 0.35
+        let pr = 0.5 + pan * 0.35
+        add_lr(mut tr, i, (lp_l * 0.85 + hum) * env2 * g * pl, (lp_r * 0.85 + hum) * env2 * g * pr)
+    }
+}
+
+/// Deep armored canyon whoosh (J-cut ahead of Shot 03 trench dive, sweeping L->R).
+priv fn add_trench_whoosh(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    if e_f <= s_f { return }
+    let span = (e_f - s_f).to_f64()
+    let g = db_lin(level_db)
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    let bp_l: f64 = 0.0
+    let bp_r: f64 = 0.0
+    let ph_res: f64 = 0.0
+
+    for i in s_f..e_f {
+        let u = (i - s_f).to_f64() / span
+        let t = (i - s_f).to_f64() / sr
+        let atk = bloodshot.pi_clamp01((t / 0.85).to_f32()).to_f64()
+        let rel = bloodshot.pi_clamp01((((end_s - start_s) - t) / 1.4).to_f32()).to_f64()
+        let env = atk * rel
+        let crest = 0.55 + 0.45 * std.f64.sin(u * 3.141592653589793)
+
+        let nl = noise(i, 503u32)
+        let nr = noise(i, 509u32)
+        let c = 0.03 + 0.14 * crest * crest
+        lp_l = lp_l + c * (nl - lp_l)
+        lp_r = lp_r + c * (nr - lp_r)
+        bp_l = bp_l + 0.008 * (lp_l - bp_l)
+        bp_r = bp_r + 0.008 * (lp_r - bp_r)
+
+        let f_canyon = 52.0 + 36.0 * (1.0 - u) + 6.0 * std.f64.sin(t * 2.1)
+        ph_res = ph_res + f_canyon / sr
+        let canyon = std.f64.sin(ph_res * 6.283185307) * 0.28 * crest
+
+        let pan = -0.65 + 1.30 * u
+        let pl = 0.5 - pan * 0.35
+        let pr = 0.5 + pan * 0.35
+        let l = ((lp_l - bp_l) * 0.9 + canyon) * env * g * pl
+        let r = ((lp_r - bp_r) * 0.9 + canyon) * env * g * pr
+        add_lr(mut tr, i, l, r)
+    }
+}
+
+/// Subtle structural Doppler rib pulse during the Shot 03 trench dive.
+priv fn add_rib_pass(mut tr: audio.sfx.Track, hit_s: f64, pan: f32, pitch: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let c_f = sec_to_frame(hit_s, sr, max_f)
+    let half_f = (0.45 * sr).to_u64()
+    let s_f = if c_f > half_f { c_f - half_f } else { 0u64 }
+    let e_f = if c_f + half_f < max_f { c_f + half_f } else { max_f }
+    let g = db_lin(level_db)
+    let pl = bloodshot.pi_clamp01(0.5 - pan * 0.45).to_f64()
+    let pr = bloodshot.pi_clamp01(0.5 + pan * 0.45).to_f64()
+    let ph: f64 = 0.0
+    for i in s_f..e_f {
+        let dt = (i.to_f64() - c_f.to_f64()) / sr
+        let env = std.f64.exp(-dt * dt * 18.0)
+        let f = (118.0 - 42.0 * dt) * pitch
+        ph = ph + f / sr
+        let n = noise(i, 607u32) * 0.18
+        let s = (std.f64.sin(ph * 6.283185307) * 0.55 + n) * env * g
+        add_lr(mut tr, i, s * pl, s * pr)
+    }
+}
+
+/// Monumental low brass-metal cavern reveal chord/lock (J-cut into Shot 04 Dish Reveal).
+priv fn add_dish_reveal_swell(mut tr: audio.sfx.Track, hit_s: f64, dur_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(hit_s, sr, max_f)
+    let e_f = sec_to_frame(hit_s + dur_s, sr, max_f)
+    let g = db_lin(level_db)
+    let ph1: f64 = 0.0
+    let ph2: f64 = 0.0
+    let ph3: f64 = 0.0
+    for i in s_f..e_f {
+        let t = (i - s_f).to_f64() / sr
+        let u = t / dur_s
+        let atk = bloodshot.pi_clamp01((t / 0.7).to_f32()).to_f64()
+        let rel = std.f64.exp(-u * 2.1) * bloodshot.pi_clamp01(((1.0 - u) * 5.0).to_f32()).to_f64()
+        let env = atk * rel
+        ph1 = ph1 + 48.999 / sr   // G1
+        ph2 = ph2 + 73.416 / sr   // D2 (stark fifth)
+        ph3 = ph3 + 98.18 / sr    // Slightly detuned G2
+        let br = std.f64.tanh(
+            (std.f64.sin(ph1 * 6.283185307) * 0.62
+             + std.f64.sin(ph2 * 6.283185307) * 0.34
+             + std.f64.sin(ph3 * 6.283185307) * 0.22) * 1.45
+        )
+        add_lr(mut tr, i, br * env * g, br * 0.94 * env * g)
+    }
+}
+
+/// Crisp high-voltage emitter relay surge tick in Shot 06b.
+priv fn add_emitter_surge_tick(mut tr: audio.sfx.Track, hit_s: f64, pan: f32, pitch: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(hit_s, sr, max_f)
+    let dur_f = (0.32 * sr).to_u64()
+    let g = db_lin(level_db)
+    let pl = bloodshot.pi_clamp01(0.5 - pan * 0.45).to_f64()
+    let pr = bloodshot.pi_clamp01(0.5 + pan * 0.45).to_f64()
+    let ph: f64 = 0.0
+    for k in 0..dur_f {
+        let t = k.to_f64() / sr
+        let env = std.f64.exp(-t * 16.0)
+        let f = (420.0 + 380.0 * std.f64.exp(-t * 22.0)) * pitch
+        ph = ph + f / sr
+        let spark = noise(s_f + k, 733u32) * std.f64.exp(-t * 48.0) * 0.35
+        let sig = (std.f64.sin(ph * 6.283185307) * 0.5 + spark) * env * g
+        add_lr(mut tr, s_f + k, sig * pl, sig * pr)
+    }
+}
+
+/// Low sub-harmonic capacitor pressure swell tightening into the 88.500s vacuum silence.
+priv fn add_capacitor_pressure(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    if e_f <= s_f { return }
+    let span = (e_f - s_f).to_f64()
+    let g = db_lin(level_db)
+    let ph1: f64 = 0.0
+    let ph2: f64 = 0.0
+    for i in s_f..e_f {
+        let u = (i - s_f).to_f64() / span
+        let f1 = 38.0 + 34.0 * u * u
+        let f2 = 114.0 + 186.0 * u * u * u
+        ph1 = ph1 + f1 / sr
+        ph2 = ph2 + f2 / sr
+        let pulse = 0.78 + 0.22 * std.f64.sin(u * u * 54.0)
+        let env = (0.15 + 0.85 * u) * pulse
+        let s = std.f64.tanh((std.f64.sin(ph1 * 6.283185307) * 0.72 + std.f64.sin(ph2 * 6.283185307) * 0.28 * u) * 1.4)
+        add_lr(mut tr, i, s * env * g, s * 0.97 * env * g)
+    }
+}
+
+/// Violent planetary crust fracture rumble + roaring atmospheric entry plasma (Shot 08).
+priv fn add_crust_fracture_rumble(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    if e_f <= s_f { return }
+    let span = (e_f - s_f).to_f64()
+    let g = db_lin(level_db)
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    let ph_sub: f64 = 0.0
+    let ph_mid: f64 = 0.0
+
+    for i in s_f..e_f {
+        let t = (i - s_f).to_f64() / sr
+        let u = (i - s_f).to_f64() / span
+        let atk = bloodshot.pi_clamp01((t / 0.14).to_f32()).to_f64()
+        let rel = bloodshot.pi_clamp01((((end_s - start_s) - t) / 0.9).to_f32()).to_f64()
+        let swell = 0.55 + 0.65 * u * u
+        let env = atk * rel * swell
+
+        // Impact punch at t=0
+        let impact_env = std.f64.exp(-t * 3.8)
+        let f_sub = 28.0 + 42.0 * impact_env - 6.0 * u
+        let f_mid = 88.0 + 62.0 * u + 11.0 * std.f64.sin(t * 9.0)
+        ph_sub = ph_sub + f_sub / sr
+        ph_mid = ph_mid + f_mid / sr
+
+        let nl = noise(i, 811u32)
+        let nr = noise(i, 823u32)
+        let c = 0.032 + 0.095 * u + 0.16 * impact_env
+        lp_l = lp_l + c * (nl - lp_l)
+        lp_r = lp_r + c * (nr - lp_r)
+
+        // Intermittent magma tectonic crack bursts (filtered so no Nyquist inter-sample spikes)
+        let crack_gate = std.f64.sin(t * 3.7 + 0.4) * std.f64.sin(t * 7.3)
+        let crack = if crack_gate > 0.72 { (lp_l - lp_r) * 0.65 * (crack_gate - 0.72) / 0.28 } else { 0.0 }
+
+        let sub = std.f64.tanh(std.f64.sin(ph_sub * 6.283185307) * 1.6) * 0.55
+        let mid = std.f64.sin(ph_mid * 6.283185307) * 0.16
+        let l = (sub + mid + lp_l * 1.05 + crack) * env * g
+        let r = (sub + mid * 0.95 + lp_r * 1.05 - crack * 0.7) * env * g
+        add_lr(mut tr, i, l, r)
+    }
+}
+
+/// Razor planar shockwave whip rushing past the lens during Shot 09.
+priv fn add_shockwave_pass(mut tr: audio.sfx.Track, hit_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(hit_s, sr, max_f)
+    let dur_f = (3.4 * sr).to_u64()
+    let g = db_lin(level_db)
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    let ph: f64 = 0.0
+    for k in 0..dur_f {
+        let t = k.to_f64() / sr
+        let u = t / 3.4
+        let atk = bloodshot.pi_clamp01((t / 0.18).to_f32()).to_f64()
+        let rel = std.f64.exp(-u * 2.4)
+        let env = atk * rel
+        let nl = noise(s_f + k, 941u32)
+        let nr = noise(s_f + k, 953u32)
+        let c = 0.22 * std.f64.exp(-u * 2.8) + 0.025
+        lp_l = lp_l + c * (nl - lp_l)
+        lp_r = lp_r + c * (nr - lp_r)
+        let f = 320.0 * std.f64.exp(-u * 2.1) + 42.0
+        ph = ph + f / sr
+        let sweep = std.f64.sin(ph * 6.283185307) * 0.28
+        add_lr(mut tr, s_f + k, (lp_l * 1.1 + sweep) * env * g, (lp_r * 1.1 - sweep * 0.15) * env * g)
+    }
+}
+
+/// Cold eerie near-silence aftermath bed for Shot 10 (sparse cooling metallic ticks + glacial hum).
+priv fn add_aftermath_drift(mut tr: audio.sfx.Track, start_s: f64, end_s: f64, level_db: f32) {
+    let sr = tr.sample_rate.to_f64()
+    let max_f = tr.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    if e_f <= s_f { return }
+    let g = db_lin(level_db)
+    let ph1: f64 = 0.0
+    let ph2: f64 = 0.0
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    for i in s_f..e_f {
+        let t = (i - s_f).to_f64() / sr
+        let atk = bloodshot.pi_clamp01((t / 2.6).to_f32()).to_f64()
+        let abs_s = i.to_f64() / sr
+        let fade = if abs_s > bloodshot.PI_CUE_OUTRO_FADE_S {
+            let u = bloodshot.pi_clamp01(((abs_s - bloodshot.PI_CUE_OUTRO_FADE_S) / (bloodshot.PI_DURATION_S - bloodshot.PI_CUE_OUTRO_FADE_S)).to_f32()).to_f64()
+            0.5 * (1.0 + std.f64.cos(u * 3.141592653589793))
+        } else {
+            1.0
+        }
+        let env = atk * fade
+        ph1 = ph1 + 32.703 / sr   // Glacial C1 sub
+        ph2 = ph2 + 65.58 / sr    // Subtle slow beating C2
+        let hum = std.f64.sin(ph1 * 6.283185307) * 0.55 + std.f64.sin(ph2 * 6.283185307) * 0.14
+        let nl = noise(i, 1013u32)
+        let nr = noise(i, 1021u32)
+        lp_l = lp_l + 0.006 * (nl - lp_l)
+        lp_r = lp_r + 0.006 * (nr - lp_r)
+        add_lr(mut tr, i, (hum + lp_l * 0.6) * env * g, (hum * 0.94 + lp_r * 0.6) * env * g)
+    }
+}
+
+/// Checks exact vacuum silence window `[start_s, end_s)` for max absolute sample value.
+priv fn check_silence_peak(buf: audio.Buffer, start_s: f64, end_s: f64) -> f64 {
+    let sr = buf.sample_rate.to_f64()
+    let max_f = buf.frames()
+    let s_f = sec_to_frame(start_s, sr, max_f)
+    let e_f = sec_to_frame(end_s, sr, max_f)
+    let peak: f64 = 0.0
+    for i in s_f..e_f {
+        let idx = i * 2u64
+        let al = std.f64.abs(buf.samples[idx].to_f64())
+        let ar = std.f64.abs(buf.samples[idx + 1u64].to_f64())
+        if al > peak { peak = al }
+        if ar > peak { peak = ar }
+    }
+    peak
+}
+
+/// Builds the complete unbroken 140.000s 48 kHz stereo master soundtrack.
+priv fn build_master_soundtrack() -> audio.Buffer {
+    let tr = audio.sfx.Track.new(bloodshot.PI_DURATION_NS, bloodshot.PI_SAMPLE_RATE)
+
+    // Derive every shot start/end directly from shared/continuity.blood
+    let (s01_f0, s01_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot01Approach)
+    let (s02_f0, s02_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot02HullFlyover)
+    let (s03_f0, s03_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot03TrenchDive)
+    let (s04_f0, s04_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot04DishReveal)
+    let (s05_f0, s05_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot05OrbitalAlign)
+    let (s06a_f0, s06a_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot06aVectorLock)
+    let (s06b_f0, s06b_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot06bEmitterSpool)
+    let (s06c_f0, _s06c_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot06cPreIgnitionHold)
+    let (s07_f0, s07_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot07PrimaryIgnition)
+    let (s08_f0, s08_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot08AtmosphericEntry)
+    let (s09_f0, s09_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot09CoreRupture)
+    let (s10_f0, s10_f1) = bloodshot.pi_shot_span(bloodshot.PiShotId.Shot10AftermathDrift)
+
+    let _s01_t0 = bloodshot.pi_frame_to_s(s01_f0)
+    let _s01_t1 = bloodshot.pi_frame_to_s(s01_f1)
+    let s02_t0 = bloodshot.pi_frame_to_s(s02_f0)
+    let s02_t1 = bloodshot.pi_frame_to_s(s02_f1)
+    let s03_t0 = bloodshot.pi_frame_to_s(s03_f0)
+    let s03_t1 = bloodshot.pi_frame_to_s(s03_f1)
+    let _s04_t0 = bloodshot.pi_frame_to_s(s04_f0)
+    let _s04_t1 = bloodshot.pi_frame_to_s(s04_f1)
+    let s05_t0 = bloodshot.pi_frame_to_s(s05_f0)
+    let s05_t1 = bloodshot.pi_frame_to_s(s05_f1)
+    let _s06a_t0 = bloodshot.pi_frame_to_s(s06a_f0)
+    let s06a_t1 = bloodshot.pi_frame_to_s(s06a_f1)
+    let s06b_t0 = bloodshot.pi_frame_to_s(s06b_f0)
+    let s06b_t1 = bloodshot.pi_frame_to_s(s06b_f1)
+    let s06c_t0 = bloodshot.pi_frame_to_s(s06c_f0)
+    let s07_t0 = bloodshot.pi_frame_to_s(s07_f0)
+    let s07_t1 = bloodshot.pi_frame_to_s(s07_f1)
+    let s08_t0 = bloodshot.pi_frame_to_s(s08_f0)
+    let s08_t1 = bloodshot.pi_frame_to_s(s08_f1)
+    let s09_t0 = bloodshot.pi_frame_to_s(s09_f0)
+    let s09_t1 = bloodshot.pi_frame_to_s(s09_f1)
+    let s10_t0 = bloodshot.pi_frame_to_s(s10_f0)
+    let s10_t1 = bloodshot.pi_frame_to_s(s10_f1)
+
+    // =========================================================================
+    // ACT I & ACT II (Continuous drone bridging ALL cuts 01 -> 06c until silence)
+    // =========================================================================
+    bloodshot.pi_add_hull_drone(mut tr, bloodshot.PI_CUE_DRONE_START_S, bloodshot.PI_SILENCE_START_S + 0.05, -16.5)
+
+    // Shot 02 surface flyover grazing rush (L->R)
+    add_hull_flyover_rush(mut tr, s02_t0 - 0.6, s02_t1 + 0.4, -19.0)
+
+    // J-cut ahead of Shot 03 (27.1s -> 0.9s before 28.0s): deep equatorial canyon whoosh
+    add_trench_whoosh(mut tr, bloodshot.PI_CUE_TRENCH_WHOOSH_JCUT_S, s03_t1 + 0.9, -12.5)
+    // Subtle L->R structural rib pass-by pulses inside the trench
+    add_rib_pass(mut tr, s03_t0 + 2.1, -0.55, 0.92, -19.5)
+    add_rib_pass(mut tr, s03_t0 + 5.0, -0.20, 1.00, -18.5)
+    add_rib_pass(mut tr, s03_t0 + 7.9,  0.15, 1.06, -18.0)
+    add_rib_pass(mut tr, s03_t0 + 10.7, 0.48, 1.12, -17.5)
+    add_rib_pass(mut tr, s03_t0 + 12.8, 0.65, 0.96, -18.5)
+
+    // J-cut ahead of Shot 04 (41.2s -> 0.8s before 42.0s): monumental dish reveal lock & chord
+    bloodshot.pi_add_hydraulic_lock(mut tr, bloodshot.PI_CUE_DISH_LOCK_JCUT_S, -0.25, 0.78, -11.5)
+    add_dish_reveal_swell(mut tr, bloodshot.PI_CUE_DISH_LOCK_JCUT_S, 14.5, -16.0)
+
+    // Shot 05 (58.0–72.0s): exact sync to shot_05.blood blast shutters & 6 collimating rings
+    let s05_dur = s05_t1 - s05_t0
+    // Blast shutter retract unlatch (u=0.03 -> 58.42s) & full-open latch (u=0.49 -> 64.86s)
+    bloodshot.pi_add_hydraulic_lock(mut tr, s05_t0 + 0.03 * s05_dur, -0.30f32, 0.72, -13.0f32)
+    bloodshot.pi_add_hydraulic_lock(mut tr, s05_t0 + 0.49 * s05_dur,  0.22f32, 0.76, -15.0f32)
+    // 6 magnetic collimating rings locking sequentially (t_lock = 0.24 + i*0.092 -> 61.36..67.80s)
+    for idx in 0..6 {
+        let frac = idx.to_f64() / 5.0
+        let u_lock = 0.24 + idx.to_f64() * 0.092
+        let t_hit = s05_t0 + u_lock * s05_dur
+        let pan = if (idx % 2) == 0 { -0.42f32 + (frac * 0.14).to_f32() } else { 0.42f32 - (frac * 0.14).to_f32() }
+        let pitch = 0.80 + frac * 0.42
+        let lvl = -12.0f32 + (frac * 2.0).to_f32()
+        bloodshot.pi_add_hydraulic_lock(mut tr, t_hit, pan, pitch, lvl)
+    }
+
+    // J-cut ahead of Shot 06a (71.2s -> 0.8s before 72.0s): 1977 vector telemetry chirps ONLY in Shot 06a!
+    // Every chirp terminates strictly before Shot 06b (78.0s).
+    let chirp_times: [f64; 14] = [
+        bloodshot.PI_CUE_VECTOR_LOCK_START_S,
+        bloodshot.PI_CUE_VECTOR_LOCK_START_S + 0.34,
+        bloodshot.PI_CUE_VECTOR_LOCK_START_S + 0.72,
+        72.35, 72.72, 73.18, 73.60, 74.08, 74.55, 75.02, 75.56, 76.14, 76.78, 77.38
+    ]
+    let chirp_freqs: [f64; 14] = [
+        880.0, 1174.66, 880.0, 1318.51, 1046.5, 1318.51, 1567.98,
+        1396.91, 1567.98, 1760.0, 1760.0, 2093.0, 2093.0, 2349.32
+    ]
+    for ci in 0..14 {
+        let ct = chirp_times[ci]
+        let cd = if ci >= 11 { 0.14 } else { 0.085 }
+        let cp = if (ci % 2) == 0 { -0.28f32 } else { 0.28f32 }
+        if ct + cd < s06a_t1 {
+            bloodshot.pi_add_vector_chirp(mut tr, ct, chirp_freqs[ci], cd, cp, -14.5)
+        }
+    }
+
+    // J-cut ahead of Shot 06b (77.0s -> 1.0s before 78.0s): climbing dual-layer turbine whine into 88.49s
+    bloodshot.pi_add_turbine_whine(
+        mut tr,
+        bloodshot.PI_CUE_TURBINE_START_S,
+        bloodshot.PI_CUE_TURBINE_PEAK_S,
+        96.0,
+        1480.0,
+        -13.5
+    )
+    bloodshot.pi_add_turbine_whine(
+        mut tr,
+        s06b_t0 + 2.0,
+        bloodshot.PI_CUE_TURBINE_PEAK_S,
+        192.0,
+        2960.0,
+        -18.5
+    )
+
+    // Subtle emitter surge ticks sweeping across the 8 rim towers in Shot 06b
+    for ei in 0..8 {
+        let ef = ei.to_f64() / 7.0
+        let et = s06b_t0 + 0.45 + ef * (s06b_t1 - s06b_t0 - 1.25)
+        let epan = (-0.65 + 1.30 * ef).to_f32()
+        add_emitter_surge_tick(mut tr, et, epan, 0.85 + ef * 0.72, -16.5)
+    }
+
+    // Shot 06c rising sub-harmonic capacitor pressure
+    add_capacitor_pressure(mut tr, s06c_t0 - 0.8, bloodshot.PI_CUE_TURBINE_PEAK_S, -11.5)
+
+    // Click-free 18ms taper just BEFORE 88.500s, then EXACT 500.000 ms pure digital vacuum silence (f2124..f2135)
+    taper_window_end(mut tr, bloodshot.PI_SILENCE_START_S - 0.018, bloodshot.PI_SILENCE_START_S)
+    bloodshot.pi_apply_vacuum_silence(mut tr, bloodshot.PI_SILENCE_START_S, bloodshot.PI_SILENCE_END_S, 0.0)
+
+    // =========================================================================
+    // ACT III (Exact Ignition at 89.000s f2136 -> Detonation -> Cold Aftermath)
+    // =========================================================================
+    // Subtle dark hull reactor bed resuming under the ignition beam (89.0 -> 128.4s, fades out into Shot 10 drop)
+    bloodshot.pi_add_hull_drone(mut tr, s07_t0, s09_t1 + 0.4, -20.0)
+
+    // Shot 07: Primary ignition emerald beam scream firing right on f2136 (89.000s)
+    bloodshot.pi_add_beam_scream(mut tr, bloodshot.PI_CUE_IGNITION_S, (s07_t1 - s07_t0) + 1.4, -6.5)
+
+    // Shot 08: Atmospheric entry & violent crust fracture rumble (100.0–113.0s)
+    add_crust_fracture_rumble(mut tr, bloodshot.PI_CUE_IMPACT_S, s08_t1 + 0.9, -9.0)
+
+    // Shot 09: Delayed sub-bass planetary detonation boom (113.000s f2712) + planar shockwave ring pass-by
+    bloodshot.pi_add_planetary_detonation(mut tr, bloodshot.PI_CUE_DETONATION_S, 0.0, -5.0)
+    add_shockwave_pass(mut tr, s09_t0 + 1.15, -9.5)
+
+    // Shot 10: Sudden drop to cold eerie near-silence, fading cleanly to black (136.0–140.0s)
+    add_aftermath_drift(mut tr, s10_t0 - 0.4, s10_t1, -24.5)
+
+    // Smooth final taper guaranteeing exact silence at 140.000s
+    taper_out(mut tr, bloodshot.PI_DURATION_S - 0.25, bloodshot.PI_DURATION_S)
+
+    // Re-enforce pure digital zero inside [88.500, 89.000) just before mastering
+    bloodshot.pi_apply_vacuum_silence(mut tr, bloodshot.PI_SILENCE_START_S, bloodshot.PI_SILENCE_END_S, 0.0)
+
+    // Master ONCE through shared/audio_palette.blood (BS.1770-4 -14.0 LUFS, -1.0 dBTP ceiling)
+    let mastered = bloodshot.pi_master_soundtrack(move tr)
+    // Transparent -0.30 dB post-master safety trim so FFmpeg's stricter polyphase ebur128
+    // inter-sample estimator also stays <= -1.0 dBTP while preserving exact 0.0 vacuum silence.
+    let trim: f32 = 0.966050879f32
+    for si in 0..mastered.samples.len() {
+        mastered.samples[si] = mastered.samples[si] * trim
+    }
+    mastered
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run_audio()
+    }
+}
+
+priv fn run_audio() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let out_path: str = "target/audio/master_mix.wav"
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--out" && i + 1u64 < args.len() {
+            out_path = args[i + 1u64]
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+
+    try {
+        let t0 = std.sys.Clock.now()
+        std.sys.Fs.make_dir_all("target/audio")?
+        let master = build_master_soundtrack()
+        let sil_peak = check_silence_peak(master, bloodshot.PI_SILENCE_START_S, bloodshot.PI_SILENCE_END_S)
+        let rep = bloodshot.analyze_audio(master, bloodshot.AudioGateConfig.default())
+        bloodshot.write_wav_i24(out_path, master)?
+        let t1 = std.sys.Clock.now()
+        let dt = (t1 - t0).to_f64() / 1_000_000_000.0
+        std.sys.Stdio.write_out(
+            "master_soundtrack: wrote $out_path (${master.frames()} frames @ ${master.sample_rate}Hz, LUFS=${rep.integrated_lufs}, true_peak_dBTP=${rep.true_peak_dbtp}, silence_peak=${sil_peak}) in ${dt}s\n"
+        )?
+        0u8
+    } catch {
+        bloodshot.Error { detail, .. } => {
+            std.sys.Stdio.eprintln("master_soundtrack error: $detail")
+            1u8
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("master_soundtrack io error")
+            1u8
+        }
+    }
+}
